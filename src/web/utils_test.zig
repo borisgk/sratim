@@ -139,6 +139,8 @@ test "isVideoFile case insensitivity" {
     try testing.expect(utils.isVideoFile("movie.MKV"));
     try testing.expect(utils.isVideoFile("video.mp4"));
     try testing.expect(utils.isVideoFile("video.MP4"));
+    try testing.expect(utils.isVideoFile("video.m4v"));
+    try testing.expect(utils.isVideoFile("video.M4V"));
     try testing.expect(utils.isVideoFile("clip.avi"));
     try testing.expect(utils.isVideoFile("clip.AVI"));
     try testing.expect(utils.isVideoFile("stream.ts"));

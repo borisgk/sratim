@@ -90,7 +90,7 @@ pub fn getLanIp(allocator: std.mem.Allocator) !?[]const u8 {
     return null;
 }
 
-const video_extensions = [_][]const u8{ ".mkv", ".mp4", ".avi", ".ts", ".webm", ".mov" };
+const video_extensions = [_][]const u8{ ".mkv", ".mp4", ".m4v", ".avi", ".ts", ".webm", ".mov" };
 
 pub fn isVideoFile(basename: []const u8) bool {
     const dot_idx = std.mem.lastIndexOfScalar(u8, basename, '.') orelse return false;
