@@ -392,7 +392,11 @@ pub fn streamMkvGeneric(
 
         // Resolve GOP video samples (DTS, PTS, CTTS)
         const t_g0 = std.Io.Timestamp.now(io, .awake);
-        const v_samples = try gop_builder.buildGopMediaSamples(allocator, pending_video_blocks.items, 1000, 33);
+        const default_frame_dur_ms: u32 = if (video_trk.default_duration_ns >= 1_000_000)
+            @intCast(@min(video_trk.default_duration_ns / 1_000_000, 1000))
+        else
+            33;
+        const v_samples = try gop_builder.buildGopMediaSamples(allocator, pending_video_blocks.items, 1000, default_frame_dur_ms);
         defer allocator.free(v_samples);
         t_gop_builder_us += t_g0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
 

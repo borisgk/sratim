@@ -30,6 +30,7 @@ pub const MkvTrackInfo = struct {
     codec_id: []const u8,
     codec_private: ?[]u8 = null,
     timescale: u32 = 1000,
+    default_duration_ns: u64 = 0,
     width: u32 = 0,
     height: u32 = 0,
     sample_rate: u32 = 48000,

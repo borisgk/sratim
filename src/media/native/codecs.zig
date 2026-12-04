@@ -9,8 +9,88 @@ pub const CodecResult = struct {
     }
 };
 
-/// Computes browser-compatible video MIME codec string based on container CodecID and resolution.
-pub fn getVideoCodecString(allocator: std.mem.Allocator, codec_id: []const u8, width: u32, height: u32) !CodecResult {
+pub const Av1CodecConfig = struct {
+    seq_profile: u3,
+    seq_level_idx_0: u5,
+    tier: u8,
+    bit_depth: u8,
+};
+
+/// Parses an AV1CodecConfigurationRecord (`av1C` / Matroska V_AV1 CodecPrivate) per AV1-ISOBMFF §2.3.3.
+pub fn parseAv1CodecConfig(av1c: []const u8) ?Av1CodecConfig {
+    if (av1c.len < 4) return null;
+    // Byte 0: marker (1 bit = 1) | version (7 bits = 1) => 0x81
+    if ((av1c[0] & 0x80) == 0 or (av1c[0] & 0x7F) != 1) return null;
+
+    const seq_profile: u3 = @intCast((av1c[1] >> 5) & 0x07);
+    const seq_level_idx_0: u5 = @intCast(av1c[1] & 0x1F);
+    const tier: u8 = if (((av1c[2] >> 7) & 0x01) != 0) 'H' else 'M';
+    const high_bitdepth = ((av1c[2] >> 6) & 0x01) != 0;
+    const twelve_bit = ((av1c[2] >> 5) & 0x01) != 0;
+    const bit_depth: u8 = if (!high_bitdepth)
+        8
+    else if (seq_profile == 2 and twelve_bit)
+        12
+    else
+        10;
+
+    return .{
+        .seq_profile = seq_profile,
+        .seq_level_idx_0 = seq_level_idx_0,
+        .tier = tier,
+        .bit_depth = bit_depth,
+    };
+}
+
+/// Extracts the `av1C` payload from a raw ISOBMFF `stsd` box containing an `av01` visual sample entry.
+pub fn extractAv1cFromStsd(stsd_raw: []const u8) ?[]const u8 {
+    // 16-byte stsd FullBox header + 86-byte VisualSampleEntry header = 102 bytes
+    const child_start: usize = 16 + 86;
+    if (stsd_raw.len < child_start + 8) return null;
+
+    var pos: usize = child_start;
+    while (pos + 8 <= stsd_raw.len) {
+        const box_size = std.mem.readInt(u32, stsd_raw[pos..][0..4], .big);
+        if (box_size < 8 or pos + box_size > stsd_raw.len) break;
+        if (std.mem.eql(u8, stsd_raw[pos + 4 ..][0..4], "av1C")) {
+            return stsd_raw[pos + 8 .. pos + box_size];
+        }
+        pos += box_size;
+    }
+    return null;
+}
+
+fn formatAv1CodecString(allocator: std.mem.Allocator, width: u32, height: u32, av1c: ?[]const u8) !CodecResult {
+    if (av1c) |payload| {
+        if (parseAv1CodecConfig(payload)) |cfg| {
+            const dynamic_str = try std.fmt.allocPrint(
+                allocator,
+                "video/mp4; codecs=\"av01.{d}.{d:0>2}{c}.{d:0>2}, mp4a.40.2\"",
+                .{ cfg.seq_profile, cfg.seq_level_idx_0, cfg.tier, cfg.bit_depth },
+            );
+            return CodecResult{ .dynamic_str = dynamic_str };
+        }
+    }
+
+    // Fallback when av1C is unavailable: derive level from luma resolution
+    const luma: u64 = @as(u64, width) * @as(u64, height);
+    const level: u8 = if (luma > 8_847_360) 16 else if (luma > 2_073_600) 12 else if (luma > 921_600) 8 else 5;
+    const dynamic_str = try std.fmt.allocPrint(
+        allocator,
+        "video/mp4; codecs=\"av01.0.{d:0>2}M.08, mp4a.40.2\"",
+        .{level},
+    );
+    return CodecResult{ .dynamic_str = dynamic_str };
+}
+
+/// Computes browser-compatible video MIME codec string based on container CodecID, resolution, and optional CodecPrivate.
+pub fn getVideoCodecString(
+    allocator: std.mem.Allocator,
+    codec_id: []const u8,
+    width: u32,
+    height: u32,
+    codec_private: ?[]const u8,
+) !CodecResult {
     if (std.mem.eql(u8, codec_id, "V_MPEG4/ISO/AVC")) {
         return CodecResult{ .static_str = "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"" };
     } else if (std.mem.eql(u8, codec_id, "V_MPEGH/ISO/HEVC")) {
@@ -19,15 +99,21 @@ pub fn getVideoCodecString(allocator: std.mem.Allocator, codec_id: []const u8, w
         const dynamic_str = try std.fmt.allocPrint(allocator, "video/mp4; codecs=\"hev1.2.4.L{d}.B0, mp4a.40.2\"", .{min_level});
         return CodecResult{ .dynamic_str = dynamic_str };
     } else if (std.mem.eql(u8, codec_id, "V_AV1")) {
-        return CodecResult{ .static_str = "video/mp4; codecs=\"av01.0.05M.08, mp4a.40.2\"" };
+        return formatAv1CodecString(allocator, width, height, codec_private);
     } else if (std.mem.eql(u8, codec_id, "V_VP9")) {
         return CodecResult{ .static_str = "video/mp4; codecs=\"vp09.00.10.08, mp4a.40.2\"" };
     }
     return CodecResult{};
 }
 
-/// Computes browser-compatible video MIME codec string based on ISOBMFF 4-character FourCC and resolution.
-pub fn getVideoCodecStringFromFourCC(allocator: std.mem.Allocator, fourcc: [4]u8, width: u32, height: u32) !CodecResult {
+/// Computes browser-compatible video MIME codec string based on ISOBMFF 4-character FourCC, resolution, and optional stsd box.
+pub fn getVideoCodecStringFromFourCC(
+    allocator: std.mem.Allocator,
+    fourcc: [4]u8,
+    width: u32,
+    height: u32,
+    stsd_raw: ?[]const u8,
+) !CodecResult {
     if (std.mem.eql(u8, &fourcc, "avc1")) {
         return CodecResult{ .static_str = "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"" };
     } else if (std.mem.eql(u8, &fourcc, "hev1") or std.mem.eql(u8, &fourcc, "hvc1")) {
@@ -36,7 +122,8 @@ pub fn getVideoCodecStringFromFourCC(allocator: std.mem.Allocator, fourcc: [4]u8
         const dynamic_str = try std.fmt.allocPrint(allocator, "video/mp4; codecs=\"{s}.2.4.L{d}.B0, mp4a.40.2\"", .{ fourcc, min_level });
         return CodecResult{ .dynamic_str = dynamic_str };
     } else if (std.mem.eql(u8, &fourcc, "av01")) {
-        return CodecResult{ .static_str = "video/mp4; codecs=\"av01.0.05M.08, mp4a.40.2\"" };
+        const av1c = if (stsd_raw) |s| extractAv1cFromStsd(s) else null;
+        return formatAv1CodecString(allocator, width, height, av1c);
     } else if (std.mem.eql(u8, &fourcc, "vp09")) {
         return CodecResult{ .static_str = "video/mp4; codecs=\"vp09.00.10.08, mp4a.40.2\"" };
     }

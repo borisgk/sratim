@@ -76,6 +76,7 @@ fn parseTrackEntry(
     var track_type = MkvTrackType.Other;
     var codec_id_opt: ?[]const u8 = null;
     var codec_private_opt: ?[]u8 = null;
+    var default_duration_ns: u64 = 0;
     var width: u32 = 0;
     var height: u32 = 0;
     var sample_rate: u32 = 48000;
@@ -106,6 +107,8 @@ fn parseTrackEntry(
             try r.readSliceAll(cp);
             if (codec_private_opt) |old| allocator.free(old);
             codec_private_opt = cp;
+        } else if (sub.id == ebml.ID_DEFAULT_DURATION) {
+            default_duration_ns = try ebml.readUint(r, sub_size);
         } else if (sub.id == ebml.ID_LANGUAGE) {
             const lang_str = try ebml.readString(allocator, r, sub_size);
             defer allocator.free(lang_str);
@@ -172,7 +175,9 @@ fn parseTrackEntry(
             }
         } else if (std.mem.eql(u8, codec_id, "V_AV1")) {
             if (codec_private_opt) |cp| {
-                stsd_raw = try buildAv1Stsd(allocator, cp, width, height);
+                if (cp.len >= 4 and (cp[0] & 0x80) != 0) {
+                    stsd_raw = try buildAv1Stsd(allocator, cp, width, height);
+                }
             }
         }
     } else if (track_type == .Audio) {
@@ -189,6 +194,7 @@ fn parseTrackEntry(
         .track_type = track_type,
         .codec_id = codec_id,
         .codec_private = codec_private_opt,
+        .default_duration_ns = default_duration_ns,
         .width = width,
         .height = height,
         .sample_rate = sample_rate,

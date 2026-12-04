@@ -13,6 +13,7 @@ pub const ID_TRACK_UID = 0x73C5;
 pub const ID_TRACK_TYPE = 0x83;
 pub const ID_CODEC_ID = 0x86;
 pub const ID_CODEC_PRIVATE = 0x63A2;
+pub const ID_DEFAULT_DURATION = 0x23E383;
 pub const ID_NAME = 0x536E;
 pub const ID_LANGUAGE = 0x22B59C;
 pub const ID_LANGUAGE_IETF = 0x22B59D;

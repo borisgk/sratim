@@ -360,3 +360,49 @@ test "stream The Gentlemen at 60.0s" {
     try out_writer.flush();
     try std.testing.expect(!has_error);
 }
+
+test "stream Pride and Prejudice AV1 10-bit MKV at 0.0s and 60.0s" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const native_metadata = @import("../metadata.zig");
+    const file_path = "tests/Pride.and.Prejudice.2026.S01E01.1080p.AV1.10bit-MeGusta.mkv";
+
+    const in_file = std.Io.Dir.cwd().openFile(io, file_path, .{ .mode = .read_only }) catch return;
+    in_file.close(io);
+
+    // 1. Verify native streamability and dynamic 10-bit av1C MIME codec string
+    try std.testing.expect(canStreamMkvNatively(allocator, io, file_path, -1));
+
+    const minfo = try native_metadata.getMediaInfo(allocator, io, file_path);
+    defer minfo.deinit(allocator);
+    try std.testing.expectEqualStrings("video/mp4; codecs=\"av01.0.08M.10, mp4a.40.2\"", minfo.codec_str);
+    try std.testing.expectEqual(@as(usize, 1), minfo.audio_tracks.len);
+    try std.testing.expectEqual(@as(usize, 1), minfo.subtitle_tracks.len);
+
+    // 2. Stream first 3 GOP fragments from 0.0s
+    {
+        const out_file = try std.Io.Dir.cwd().createFile(io, "tmp/pride_av1_0s.mp4", .{});
+        defer out_file.close(io);
+        var out_buf: [65536]u8 = undefined;
+        var out_writer = out_file.writer(io, &out_buf);
+        var has_error = false;
+        try streamMkvGeneric(allocator, io, file_path, 0.0, 1, &out_writer.interface, &has_error, 3, .native);
+        try out_writer.flush();
+        try std.testing.expect(!has_error);
+    }
+
+    // 3. Seek to 60.0s via Matroska Cues and stream 2 GOP fragments
+    {
+        const seek_pts = try cues.getKeyframePts(io, file_path, 60.0);
+        try std.testing.expect(seek_pts > 0.0 and seek_pts <= 60.0);
+
+        const out_file = try std.Io.Dir.cwd().createFile(io, "tmp/pride_av1_60s.mp4", .{});
+        defer out_file.close(io);
+        var out_buf: [65536]u8 = undefined;
+        var out_writer = out_file.writer(io, &out_buf);
+        var has_error = false;
+        try streamMkvGeneric(allocator, io, file_path, 60.0, 1, &out_writer.interface, &has_error, 2, .native);
+        try out_writer.flush();
+        try std.testing.expect(!has_error);
+    }
+}

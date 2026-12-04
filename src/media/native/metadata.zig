@@ -120,7 +120,7 @@ fn getMp4MediaInfoFromReader(
     if (media.video_track) |vt| {
         if (vt.stsd_raw.len >= 24) {
             const fourcc = vt.stsd_raw[20..24].*;
-            codec_res = try codecs.getVideoCodecStringFromFourCC(allocator, fourcc, vt.width, vt.height);
+            codec_res = try codecs.getVideoCodecStringFromFourCC(allocator, fourcc, vt.width, vt.height, vt.stsd_raw);
         }
     }
     errdefer if (codec_res.dynamic_str) |s| allocator.free(s);
@@ -264,6 +264,8 @@ fn getMatroskaMediaInfoFromReader(
                     var t_type: ?u64 = null;
                     var codec_id_str: ?[]u8 = null;
                     defer if (codec_id_str) |s| allocator.free(s);
+                    var codec_private_buf: ?[]u8 = null;
+                    defer if (codec_private_buf) |cp| allocator.free(cp);
                     var name_str: ?[]u8 = null;
                     defer if (name_str) |s| allocator.free(s);
                     var lang_str: ?[]u8 = null;
@@ -282,6 +284,11 @@ fn getMatroskaMediaInfoFromReader(
                             t_type = try ebml.readUint(r, trk_child.size);
                         } else if (trk_child.id == ebml.ID_CODEC_ID) {
                             codec_id_str = try ebml.readString(allocator, r, trk_child.size);
+                        } else if (trk_child.id == ebml.ID_CODEC_PRIVATE and trk_child.size > 0 and trk_child.size <= 4096) {
+                            const cp = try allocator.alloc(u8, @intCast(trk_child.size));
+                            try r.readSliceAll(cp);
+                            if (codec_private_buf) |old| allocator.free(old);
+                            codec_private_buf = cp;
                         } else if (trk_child.id == ebml.ID_NAME) {
                             name_str = try ebml.readString(allocator, r, trk_child.size);
                         } else if (trk_child.id == ebml.ID_LANGUAGE) {
@@ -321,7 +328,7 @@ fn getMatroskaMediaInfoFromReader(
                         if (tt == 1 and !has_found_video_track) { // Video
                             has_found_video_track = true;
                             if (codec_id_str) |cid| {
-                                const cres = try codecs.getVideoCodecString(allocator, cid, video_width, video_height);
+                                const cres = try codecs.getVideoCodecString(allocator, cid, video_width, video_height, codec_private_buf);
                                 if (cres.dynamic_str) |dyn| {
                                     if (dynamic_codec_str) |old| allocator.free(old);
                                     dynamic_codec_str = dyn;

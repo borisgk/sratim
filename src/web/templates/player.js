@@ -662,6 +662,7 @@
 
                 if (!MediaSource.isTypeSupported(codecStr)) {
                     console.error('Browser does not support codec via MSE:', codecStr);
+                    showFormatError(`Your browser does not support this video format (${codecStr}).`);
                     return;
                 }
 
