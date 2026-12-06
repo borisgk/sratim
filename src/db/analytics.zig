@@ -332,60 +332,15 @@ fn computeWatchTrends(
         }
     }
 
-    // 1. Traverse movie playback logs
-    for (logs.playback_logs.items) |log| {
-        if (log.timestamp < start_ts) continue;
+    // Traverse pre-aggregated hourly watch-time buckets (movies and episodes)
+    var bucket_it = logs.watch_time_buckets.valueIterator();
+    while (bucket_it.next()) |bucket| {
+        if (bucket.last_timestamp < start_ts) continue;
 
-        try active_viewers_set.put(log.username, {});
+        try active_viewers_set.put(bucket.username, {});
 
-        const hour = @as(usize, @intCast(@mod(@divFloor(log.timestamp, 3600), 24)));
-        const day_epoch = @divFloor(log.timestamp, 86400);
-
-        var daily_entry = try daily_map.getOrPut(day_epoch);
-        if (!daily_entry.found_existing) {
-            daily_entry.value_ptr.* = .{
-                .day_epoch = day_epoch,
-                .date_str = epochToDateStr(day_epoch * 86400),
-                .seconds_watched = 0,
-                .play_count = 0,
-            };
-        }
-
-        var m_entry = try movie_stats.getOrPut(log.movie_id);
-        if (!m_entry.found_existing) {
-            m_entry.value_ptr.* = .{};
-        }
-
-        var u_entry = try user_stats.getOrPut(log.username);
-        if (!u_entry.found_existing) {
-            u_entry.value_ptr.* = .{ .last_active = log.timestamp };
-        }
-        if (log.timestamp > u_entry.value_ptr.last_active) {
-            u_entry.value_ptr.last_active = log.timestamp;
-        }
-
-        if (std.mem.eql(u8, log.event_type, "progress")) {
-            overview.total_watch_seconds += 10;
-            hourly_distribution[hour] += 10;
-            daily_entry.value_ptr.seconds_watched += 10;
-            m_entry.value_ptr.seconds += 10;
-            u_entry.value_ptr.seconds += 10;
-        } else if (std.mem.eql(u8, log.event_type, "start")) {
-            overview.total_plays += 1;
-            daily_entry.value_ptr.play_count += 1;
-            m_entry.value_ptr.plays += 1;
-            u_entry.value_ptr.plays += 1;
-        }
-    }
-
-    // 2. Traverse episode playback logs
-    for (logs.episode_playback_logs.items) |log| {
-        if (log.timestamp < start_ts) continue;
-
-        try active_viewers_set.put(log.username, {});
-
-        const hour = @as(usize, @intCast(@mod(@divFloor(log.timestamp, 3600), 24)));
-        const day_epoch = @divFloor(log.timestamp, 86400);
+        const hour = @as(usize, @intCast(@mod(bucket.hour_epoch, 24)));
+        const day_epoch = @divFloor(bucket.hour_epoch, 24);
 
         var daily_entry = try daily_map.getOrPut(day_epoch);
         if (!daily_entry.found_existing) {
@@ -397,46 +352,43 @@ fn computeWatchTrends(
             };
         }
 
-        var u_entry = try user_stats.getOrPut(log.username);
+        var u_entry = try user_stats.getOrPut(bucket.username);
         if (!u_entry.found_existing) {
-            u_entry.value_ptr.* = .{ .last_active = log.timestamp };
+            u_entry.value_ptr.* = .{ .last_active = bucket.last_timestamp };
         }
-        if (log.timestamp > u_entry.value_ptr.last_active) {
-            u_entry.value_ptr.last_active = log.timestamp;
-        }
-
-        var show_id_opt: ?i64 = null;
-        if (catalog.episodes.get(log.episode_id)) |ep| {
-            show_id_opt = ep.show_id;
+        if (bucket.last_timestamp > u_entry.value_ptr.last_active) {
+            u_entry.value_ptr.last_active = bucket.last_timestamp;
         }
 
-        if (std.mem.eql(u8, log.event_type, "progress")) {
-            overview.total_watch_seconds += 10;
-            hourly_distribution[hour] += 10;
-            daily_entry.value_ptr.seconds_watched += 10;
-            u_entry.value_ptr.seconds += 10;
+        overview.total_watch_seconds += bucket.seconds_watched;
+        hourly_distribution[hour] += bucket.seconds_watched;
+        daily_entry.value_ptr.seconds_watched += bucket.seconds_watched;
+        u_entry.value_ptr.seconds += bucket.seconds_watched;
 
-            if (show_id_opt) |sid| {
-                var sh_entry = try show_stats.getOrPut(sid);
-                if (!sh_entry.found_existing) {
-                    sh_entry.value_ptr.* = .{ .episodes = std.AutoHashMap(i64, void).init(aa) };
+        overview.total_plays += bucket.play_count;
+        daily_entry.value_ptr.play_count += bucket.play_count;
+        u_entry.value_ptr.plays += bucket.play_count;
+
+        switch (bucket.media_type) {
+            .movie => {
+                var m_entry = try movie_stats.getOrPut(bucket.item_id);
+                if (!m_entry.found_existing) {
+                    m_entry.value_ptr.* = .{};
                 }
-                sh_entry.value_ptr.seconds += 10;
-                try sh_entry.value_ptr.episodes.put(log.episode_id, {});
-            }
-        } else if (std.mem.eql(u8, log.event_type, "start")) {
-            overview.total_plays += 1;
-            daily_entry.value_ptr.play_count += 1;
-            u_entry.value_ptr.plays += 1;
-
-            if (show_id_opt) |sid| {
-                var sh_entry = try show_stats.getOrPut(sid);
-                if (!sh_entry.found_existing) {
-                    sh_entry.value_ptr.* = .{ .episodes = std.AutoHashMap(i64, void).init(aa) };
+                m_entry.value_ptr.seconds += bucket.seconds_watched;
+                m_entry.value_ptr.plays += bucket.play_count;
+            },
+            .episode => {
+                if (catalog.episodes.get(bucket.item_id)) |ep| {
+                    var sh_entry = try show_stats.getOrPut(ep.show_id);
+                    if (!sh_entry.found_existing) {
+                        sh_entry.value_ptr.* = .{ .episodes = std.AutoHashMap(i64, void).init(aa) };
+                    }
+                    sh_entry.value_ptr.seconds += bucket.seconds_watched;
+                    sh_entry.value_ptr.plays += bucket.play_count;
+                    try sh_entry.value_ptr.episodes.put(bucket.item_id, {});
                 }
-                sh_entry.value_ptr.plays += 1;
-                try sh_entry.value_ptr.episodes.put(log.episode_id, {});
-            }
+            },
         }
     }
 

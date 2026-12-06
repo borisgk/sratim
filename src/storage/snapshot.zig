@@ -126,7 +126,7 @@ pub fn snapshot(self: *SratimStorage) !void {
         .show_credits = sh_cr_list.items,
     };
 
-    const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .indent_2 });
+    const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .minified });
     defer self.allocator.free(json_str);
 
     // Write atomically to temporary file, then rename
@@ -141,7 +141,7 @@ pub fn load(self: *SratimStorage) !bool {
     self.writeLock();
     defer self.writeUnlock();
 
-    const content = std.Io.Dir.cwd().readFileAlloc(self.io, self.file_path, self.allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
+    const content = std.Io.Dir.cwd().readFileAlloc(self.io, self.file_path, self.allocator, std.Io.Limit.limited(512 * 1024 * 1024)) catch |err| {
         if (err == error.FileNotFound) return false;
         return err;
     };

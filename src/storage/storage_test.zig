@@ -370,9 +370,16 @@ test "LogsStorage: Progress, logs, and recently watched" {
     const pos = logs_storage.getPlaybackProgress("alice", 42);
     try testing.expectApproxEqAbs(@as(f64, 120.5), pos, 0.01);
 
-    // 2. Playback log
-    try logs_storage.logPlaybackEvent("alice", 42, "progress", 120.5);
-    try testing.expectEqual(@as(usize, 1), logs_storage.playback_logs.items.len);
+    // 2. Playback watch-time bucket (immediate in-place coalescing)
+    try logs_storage.logPlaybackEvent("alice", 42, "start", 120.5);
+    try logs_storage.logPlaybackEvent("alice", 42, "progress", 130.5);
+    try logs_storage.logPlaybackEvent("alice", 42, "progress", 140.5);
+    try logs_storage.logPlaybackEvent("alice", 42, "pause", 140.5); // no-op for watch-time buckets
+    try testing.expectEqual(@as(usize, 1), logs_storage.watch_time_buckets.count());
+    var wtb_it = logs_storage.watch_time_buckets.valueIterator();
+    const bucket = wtb_it.next().?;
+    try testing.expectEqual(@as(u64, 20), bucket.seconds_watched);
+    try testing.expectEqual(@as(u64, 1), bucket.play_count);
 
     // 3. Recently watched
     const recent = try logs_storage.getRecentlyWatched(allocator, "alice", 10);
@@ -390,6 +397,79 @@ test "LogsStorage: Progress, logs, and recently watched" {
     const loaded = try restored.load();
     try testing.expect(loaded);
     try testing.expectApproxEqAbs(@as(f64, 120.5), restored.getPlaybackProgress("alice", 42), 0.01);
+    try testing.expectEqual(@as(usize, 1), restored.watch_time_buckets.count());
+    var r_it = restored.watch_time_buckets.valueIterator();
+    const r_bucket = r_it.next().?;
+    try testing.expectEqual(@as(u64, 20), r_bucket.seconds_watched);
+    try testing.expectEqual(@as(u64, 1), r_bucket.play_count);
+}
+
+test "LogsStorage: v1 logs.json migration folds raw playback_logs into watch_time_buckets" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    std.Io.Dir.cwd().createDirPath(testing.io, "tmp") catch {};
+    const snap_path = "tmp/test_logs_v1_mig.json";
+    const wal_path = "tmp/test_logs_v1_mig.wal";
+    defer std.Io.Dir.cwd().deleteFile(testing.io, snap_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, wal_path) catch {};
+
+    const v1_json =
+        \\{
+        \\  "version": 1,
+        \\  "next_playback_log_id": 5,
+        \\  "next_episode_log_id": 4,
+        \\  "next_login_log_id": 1,
+        \\  "playback_progress": [
+        \\    {"username": "alice", "movie_id": 10, "position": 120.0, "duration": 3600.0, "updated_at": 1700000100}
+        \\  ],
+        \\  "episode_playback_progress": [],
+        \\  "playback_logs": [
+        \\    {"id": 1, "username": "alice", "movie_id": 10, "event_type": "start", "position": 0.0, "timestamp": 1700000000},
+        \\    {"id": 2, "username": "alice", "movie_id": 10, "event_type": "progress", "position": 10.0, "timestamp": 1700000010},
+        \\    {"id": 3, "username": "alice", "movie_id": 10, "event_type": "progress", "position": 20.0, "timestamp": 1700000020},
+        \\    {"id": 4, "username": "alice", "movie_id": 10, "event_type": "pause", "position": 20.0, "timestamp": 1700000025}
+        \\  ],
+        \\  "episode_playback_logs": [
+        \\    {"id": 1, "username": "bob", "episode_id": 99, "event_type": "start", "position": 0.0, "timestamp": 1700000000},
+        \\    {"id": 2, "username": "bob", "episode_id": 99, "event_type": "progress", "position": 10.0, "timestamp": 1700000010},
+        \\    {"id": 3, "username": "bob", "episode_id": 99, "event_type": "progress", "position": 20.0, "timestamp": 1700000020}
+        \\  ],
+        \\  "login_logs": []
+        \\}
+    ;
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = snap_path, .data = v1_json });
+
+    {
+        var logs = logs_engine.LogsStorage.init(allocator, testing.io, snap_path, wal_path);
+        defer logs.deinit();
+        try testing.expect(try logs.load());
+        try testing.expectEqual(@as(usize, 2), logs.watch_time_buckets.count());
+        try testing.expectApproxEqAbs(@as(f64, 120.0), logs.getPlaybackProgress("alice", 10), 0.01);
+    }
+
+    // Verify rewritten file is compact v2 without legacy playback_logs arrays
+    const rewritten = try std.Io.Dir.cwd().readFileAlloc(testing.io, snap_path, allocator, std.Io.Limit.limited(1024 * 1024));
+    defer allocator.free(rewritten);
+    try testing.expect(std.mem.indexOf(u8, rewritten, "\"version\":2") != null);
+    try testing.expect(std.mem.indexOf(u8, rewritten, "\"playback_logs\"") == null);
+    try testing.expect(std.mem.indexOf(u8, rewritten, "\"watch_time_buckets\"") != null);
+
+    // Reload compacted v2 and verify exact counts
+    var reloaded = logs_engine.LogsStorage.init(allocator, testing.io, snap_path, wal_path);
+    defer reloaded.deinit();
+    try testing.expect(try reloaded.load());
+    try testing.expectEqual(@as(usize, 2), reloaded.watch_time_buckets.count());
+
+    var total_sec: u64 = 0;
+    var total_plays: u64 = 0;
+    var it = reloaded.watch_time_buckets.valueIterator();
+    while (it.next()) |b| {
+        total_sec += b.seconds_watched;
+        total_plays += b.play_count;
+    }
+    try testing.expectEqual(@as(u64, 40), total_sec);
+    try testing.expectEqual(@as(u64, 2), total_plays);
 }
 
 test "LogsStorage: WAL crash recovery without snapshot" {

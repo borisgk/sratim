@@ -280,6 +280,37 @@ pub const EpisodePlaybackProgress = struct {
     }
 };
 
+pub const WatchMediaType = enum {
+    movie,
+    episode,
+};
+
+pub const WatchTimeBucket = struct {
+    username: []const u8,
+    media_type: WatchMediaType,
+    item_id: i64,
+    hour_epoch: i64,
+    seconds_watched: u64 = 0,
+    play_count: u64 = 0,
+    last_timestamp: i64 = 0,
+
+    pub fn clone(self: WatchTimeBucket, allocator: std.mem.Allocator) !WatchTimeBucket {
+        return .{
+            .username = try allocator.dupe(u8, self.username),
+            .media_type = self.media_type,
+            .item_id = self.item_id,
+            .hour_epoch = self.hour_epoch,
+            .seconds_watched = self.seconds_watched,
+            .play_count = self.play_count,
+            .last_timestamp = self.last_timestamp,
+        };
+    }
+
+    pub fn deinit(self: *WatchTimeBucket, allocator: std.mem.Allocator) void {
+        allocator.free(self.username);
+    }
+};
+
 pub const PlaybackLog = struct {
     id: i64,
     username: []const u8,

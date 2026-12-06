@@ -15,8 +15,7 @@ pub const LogsStorage = struct {
 
     playback_progress: std.StringHashMap(schema.PlaybackProgress),
     episode_playback_progress: std.StringHashMap(schema.EpisodePlaybackProgress),
-    playback_logs: core.Stream(schema.PlaybackLog),
-    episode_playback_logs: core.Stream(schema.EpisodePlaybackLog),
+    watch_time_buckets: std.StringHashMap(schema.WatchTimeBucket),
     login_logs: core.Stream(schema.LoginLog),
 
     next_playback_log_id: i64 = 1,
@@ -24,6 +23,7 @@ pub const LogsStorage = struct {
     next_login_log_id: i64 = 1,
 
     uncompacted_wal_records: usize = 0,
+    snapshot_load_failed: bool = false,
 
     pub fn writeLock(self: *LogsStorage) void {
         self.rwlock.lockUncancelable(self.io);
@@ -51,9 +51,8 @@ pub const LogsStorage = struct {
             .uncompacted_wal_records = 0,
             .playback_progress = std.StringHashMap(schema.PlaybackProgress).init(allocator),
             .episode_playback_progress = std.StringHashMap(schema.EpisodePlaybackProgress).init(allocator),
-            .playback_logs = core.Stream(schema.PlaybackLog).init(allocator, null),
-            .episode_playback_logs = core.Stream(schema.EpisodePlaybackLog).init(allocator, null),
-            .login_logs = core.Stream(schema.LoginLog).init(allocator, null),
+            .watch_time_buckets = std.StringHashMap(schema.WatchTimeBucket).init(allocator),
+            .login_logs = core.Stream(schema.LoginLog).init(allocator, 10_000),
         };
     }
 
@@ -72,8 +71,13 @@ pub const LogsStorage = struct {
         }
         self.episode_playback_progress.deinit();
 
-        self.playback_logs.deinit();
-        self.episode_playback_logs.deinit();
+        var wtb_iter = self.watch_time_buckets.iterator();
+        while (wtb_iter.next()) |entry| {
+            self.allocator.free(entry.key_ptr.*);
+            entry.value_ptr.deinit(self.allocator);
+        }
+        self.watch_time_buckets.deinit();
+
         self.login_logs.deinit();
     }
 
@@ -81,7 +85,7 @@ pub const LogsStorage = struct {
         self.writeLock();
         defer self.writeUnlock();
 
-        if (self.uncompacted_wal_records > 0) {
+        if (self.uncompacted_wal_records > 0 and !self.snapshot_load_failed) {
             self.snapshotLocked() catch {};
         }
         self.freeMemory();
@@ -103,6 +107,7 @@ pub const LogsStorage = struct {
     pub const writeWalDeleteEpisodePlaybackProgress = logs_wal.writeWalDeleteEpisodePlaybackProgress;
     pub const writeWalLogPlaybackEvent = logs_wal.writeWalLogPlaybackEvent;
     pub const writeWalLogEpisodePlaybackEvent = logs_wal.writeWalLogEpisodePlaybackEvent;
+    pub const writeWalRecordWatchBucket = logs_wal.writeWalRecordWatchBucket;
     pub const writeWalLogLoginAttempt = logs_wal.writeWalLogLoginAttempt;
     pub const writeWalClearFailedLogins = logs_wal.writeWalClearFailedLogins;
     pub const applyWalPayload = logs_wal.applyWalPayload;
@@ -167,23 +172,61 @@ pub const LogsStorage = struct {
     // Movie Playback Progress & Logs
     // =========================================================================
 
+    pub fn recordWatchBucketLocked(
+        self: *LogsStorage,
+        username: []const u8,
+        media_type: schema.WatchMediaType,
+        item_id: i64,
+        hour_epoch: i64,
+        seconds_delta: u64,
+        plays_delta: u64,
+        timestamp: i64,
+    ) !void {
+        const type_char: u8 = if (media_type == .movie) 'm' else 'e';
+        var key_buf: [300]u8 = undefined;
+        if (std.fmt.bufPrint(&key_buf, "{s}:{c}:{d}:{d}", .{ username, type_char, item_id, hour_epoch })) |stack_key| {
+            if (self.watch_time_buckets.getPtr(stack_key)) |ptr| {
+                ptr.seconds_watched += seconds_delta;
+                ptr.play_count += plays_delta;
+                if (timestamp > ptr.last_timestamp) ptr.last_timestamp = timestamp;
+                return;
+            }
+        } else |_| {}
+
+        const key = try std.fmt.allocPrint(self.allocator, "{s}:{c}:{d}:{d}", .{ username, type_char, item_id, hour_epoch });
+        if (self.watch_time_buckets.getPtr(key)) |ptr| {
+            ptr.seconds_watched += seconds_delta;
+            ptr.play_count += plays_delta;
+            if (timestamp > ptr.last_timestamp) ptr.last_timestamp = timestamp;
+            self.allocator.free(key);
+            return;
+        }
+
+        const bucket = schema.WatchTimeBucket{
+            .username = try self.allocator.dupe(u8, username),
+            .media_type = media_type,
+            .item_id = item_id,
+            .hour_epoch = hour_epoch,
+            .seconds_watched = seconds_delta,
+            .play_count = plays_delta,
+            .last_timestamp = timestamp,
+        };
+        try self.watch_time_buckets.put(key, bucket);
+    }
+
     pub fn logPlaybackEvent(self: *LogsStorage, username: []const u8, movie_id: i64, event_type: []const u8, position: f64) !void {
+        _ = position;
+        const seconds_delta: u64 = if (std.mem.eql(u8, event_type, "progress") or std.mem.eql(u8, event_type, "timeupdate")) 10 else 0;
+        const plays_delta: u64 = if (std.mem.eql(u8, event_type, "start")) 1 else 0;
+        if (seconds_delta == 0 and plays_delta == 0) return;
+
         self.writeLock();
         defer self.writeUnlock();
 
-        const id = self.next_playback_log_id;
-        self.next_playback_log_id += 1;
-
-        const log = schema.PlaybackLog{
-            .id = id,
-            .username = try self.allocator.dupe(u8, username),
-            .movie_id = movie_id,
-            .event_type = try self.allocator.dupe(u8, event_type),
-            .position = position,
-            .timestamp = self.now(),
-        };
-        try self.playback_logs.appendOwned(log);
-        self.writeWalLogPlaybackEvent(id, username, movie_id, event_type, position, log.timestamp);
+        const ts = self.now();
+        const hour_epoch = @divFloor(ts, 3600);
+        try self.recordWatchBucketLocked(username, .movie, movie_id, hour_epoch, seconds_delta, plays_delta, ts);
+        self.writeWalRecordWatchBucket(username, .movie, movie_id, hour_epoch, seconds_delta, plays_delta, ts);
     }
 
     pub fn savePlaybackProgress(self: *LogsStorage, username: []const u8, movie_id: i64, position: f64, duration: f64) !void {
@@ -261,22 +304,18 @@ pub const LogsStorage = struct {
     // =========================================================================
 
     pub fn logEpisodePlaybackEvent(self: *LogsStorage, username: []const u8, episode_id: i64, event_type: []const u8, position: f64) !void {
+        _ = position;
+        const seconds_delta: u64 = if (std.mem.eql(u8, event_type, "progress") or std.mem.eql(u8, event_type, "timeupdate")) 10 else 0;
+        const plays_delta: u64 = if (std.mem.eql(u8, event_type, "start")) 1 else 0;
+        if (seconds_delta == 0 and plays_delta == 0) return;
+
         self.writeLock();
         defer self.writeUnlock();
 
-        const id = self.next_episode_log_id;
-        self.next_episode_log_id += 1;
-
-        const log = schema.EpisodePlaybackLog{
-            .id = id,
-            .username = try self.allocator.dupe(u8, username),
-            .episode_id = episode_id,
-            .event_type = try self.allocator.dupe(u8, event_type),
-            .position = position,
-            .timestamp = self.now(),
-        };
-        try self.episode_playback_logs.appendOwned(log);
-        self.writeWalLogEpisodePlaybackEvent(id, username, episode_id, event_type, position, log.timestamp);
+        const ts = self.now();
+        const hour_epoch = @divFloor(ts, 3600);
+        try self.recordWatchBucketLocked(username, .episode, episode_id, hour_epoch, seconds_delta, plays_delta, ts);
+        self.writeWalRecordWatchBucket(username, .episode, episode_id, hour_epoch, seconds_delta, plays_delta, ts);
     }
 
     pub fn saveEpisodePlaybackProgress(self: *LogsStorage, username: []const u8, episode_id: i64, position: f64, duration: f64) !void {

@@ -87,9 +87,9 @@ All database state is stored in memory using `zembed.Table` and persisted via JS
     - [`MovieCredit`](file:///Users/borisk/Programming/Zig/sratim/src/storage/schema.zig#L402) / [`ShowCredit`](file:///Users/borisk/Programming/Zig/sratim/src/storage/schema.zig#L438): Links movies/shows to people, storing character name or crew job.
     - [`User`](file:///Users/borisk/Programming/Zig/sratim/src/storage/schema.zig#L182) & [`Session`](file:///Users/borisk/Programming/Zig/sratim/src/storage/schema.zig#L206): Auth accounts, password hash/salt, admin flag, session tokens.
 - **[`src/storage/snapshot.zig`](file:///Users/borisk/Programming/Zig/sratim/src/storage/snapshot.zig)**:
-  - Serialization and deserialization of `sratim.json`.
+  - Compact JSON (`.minified`) serialization and deserialization of `sratim.json` (512 MB load ceiling).
 - **[`src/storage/logs_engine.zig`](file:///Users/borisk/Programming/Zig/sratim/src/storage/logs_engine.zig)** & **[`src/storage/logs_wal.zig`](file:///Users/borisk/Programming/Zig/sratim/src/storage/logs_wal.zig)**:
-  - Tracks playback progress, playback logs, and login telemetry (`logs.json`, `logs.wal`).
+  - Tracks in-place resume progress (`playback_progress`, `episode_playback_progress`), immediate in-place hourly watch-time buckets (`watch_time_buckets`, automatically migrating legacy v1 raw heartbeat logs on startup), and capped login telemetry (`login_logs`, max 10,000 entries) persisted as compact JSON (`logs.json`, `logs.wal`).
 - **[`src/storage/media/`](file:///Users/borisk/Programming/Zig/sratim/src/storage/media/)**:
   - `library.zig`: Library CRUD, including cascading cleanup of associated movies/shows/episodes/credits.
   - `movies.zig`: Movie querying, metadata unlinking, missing metadata search.

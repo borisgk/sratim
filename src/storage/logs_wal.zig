@@ -12,6 +12,7 @@ pub const WalOpcode = enum(u8) {
     log_episode_playback_event = 6,
     log_login_attempt = 7,
     clear_failed_logins = 8,
+    record_watch_bucket = 9,
     _,
 };
 
@@ -22,8 +23,21 @@ pub const SnapshotData = struct {
     next_login_log_id: i64 = 1,
     playback_progress: []const schema.PlaybackProgress = &.{},
     episode_playback_progress: []const schema.EpisodePlaybackProgress = &.{},
+    watch_time_buckets: []const schema.WatchTimeBucket = &.{},
+    // Legacy v1 fields read only for automatic migration into watch_time_buckets:
     playback_logs: []const schema.PlaybackLog = &.{},
     episode_playback_logs: []const schema.EpisodePlaybackLog = &.{},
+    login_logs: []const schema.LoginLog = &.{},
+};
+
+pub const SnapshotWriteData = struct {
+    version: u32 = 2,
+    next_playback_log_id: i64 = 1,
+    next_episode_log_id: i64 = 1,
+    next_login_log_id: i64 = 1,
+    playback_progress: []const schema.PlaybackProgress = &.{},
+    episode_playback_progress: []const schema.EpisodePlaybackProgress = &.{},
+    watch_time_buckets: []const schema.WatchTimeBucket = &.{},
     login_logs: []const schema.LoginLog = &.{},
 };
 
@@ -38,19 +52,23 @@ pub fn snapshotLocked(self: *LogsStorage) !void {
     var epp_it = self.episode_playback_progress.iterator();
     while (epp_it.next()) |e| try epp_list.append(self.allocator, e.value_ptr.*);
 
-    const snap = SnapshotData{
-        .version = 1,
+    var wtb_list = std.ArrayList(schema.WatchTimeBucket).empty;
+    defer wtb_list.deinit(self.allocator);
+    var wtb_it = self.watch_time_buckets.iterator();
+    while (wtb_it.next()) |e| try wtb_list.append(self.allocator, e.value_ptr.*);
+
+    const snap = SnapshotWriteData{
+        .version = 2,
         .next_playback_log_id = self.next_playback_log_id,
         .next_episode_log_id = self.next_episode_log_id,
         .next_login_log_id = self.next_login_log_id,
         .playback_progress = pp_list.items,
         .episode_playback_progress = epp_list.items,
-        .playback_logs = self.playback_logs.items,
-        .episode_playback_logs = self.episode_playback_logs.items,
+        .watch_time_buckets = wtb_list.items,
         .login_logs = self.login_logs.items,
     };
 
-    const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .indent_2 });
+    const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .minified });
     defer self.allocator.free(json_str);
 
     try logs_engine.core.snapshot.saveAtomic(self.allocator, self.io, self.file_path, json_str);
@@ -99,9 +117,43 @@ pub fn writeWalRecord(self: *LogsStorage, payload: []const u8) void {
     file.sync(self.io) catch {};
 
     self.uncompacted_wal_records += 1;
-    if (self.uncompacted_wal_records >= 200 or offset + total_len >= 512 * 1024) {
+    if (!self.snapshot_load_failed and (self.uncompacted_wal_records >= 200 or offset + total_len >= 512 * 1024)) {
         self.snapshotLocked() catch {};
     }
+}
+
+pub fn writeWalRecordWatchBucket(
+    self: *LogsStorage,
+    username: []const u8,
+    media_type: schema.WatchMediaType,
+    item_id: i64,
+    hour_epoch: i64,
+    seconds_delta: u64,
+    plays_delta: u64,
+    timestamp: i64,
+) void {
+    var buf: [280]u8 = undefined;
+    const u_len: u16 = @intCast(@min(username.len, 200));
+    var pos: usize = 0;
+    buf[pos] = @backingInt(WalOpcode.record_watch_bucket);
+    pos += 1;
+    buf[pos] = if (media_type == .movie) 0 else 1;
+    pos += 1;
+    std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
+    pos += 2;
+    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    pos += u_len;
+    std.mem.writeInt(i64, buf[pos..][0..8], item_id, .little);
+    pos += 8;
+    std.mem.writeInt(i64, buf[pos..][0..8], hour_epoch, .little);
+    pos += 8;
+    std.mem.writeInt(u64, buf[pos..][0..8], seconds_delta, .little);
+    pos += 8;
+    std.mem.writeInt(u64, buf[pos..][0..8], plays_delta, .little);
+    pos += 8;
+    std.mem.writeInt(i64, buf[pos..][0..8], timestamp, .little);
+    pos += 8;
+    self.writeWalRecord(buf[0..pos]);
 }
 
 pub fn writeWalSavePlaybackProgress(self: *LogsStorage, username: []const u8, movie_id: i64, position: f64, duration: f64, updated_at: i64) void {
@@ -387,15 +439,12 @@ pub fn applyWalPayload(self: *LogsStorage, payload: []const u8) !void {
             const timestamp = std.mem.readInt(i64, payload[pos..][0..8], .little);
 
             if (id >= self.next_playback_log_id) self.next_playback_log_id = id + 1;
-            const log = schema.PlaybackLog{
-                .id = id,
-                .username = try self.allocator.dupe(u8, username),
-                .movie_id = movie_id,
-                .event_type = try self.allocator.dupe(u8, event_type),
-                .position = position,
-                .timestamp = timestamp,
-            };
-            try self.playback_logs.appendOwned(log);
+            _ = position;
+            const seconds_delta: u64 = if (std.mem.eql(u8, event_type, "progress") or std.mem.eql(u8, event_type, "timeupdate")) 10 else 0;
+            const plays_delta: u64 = if (std.mem.eql(u8, event_type, "start")) 1 else 0;
+            if (seconds_delta > 0 or plays_delta > 0) {
+                try self.recordWatchBucketLocked(username, .movie, movie_id, @divFloor(timestamp, 3600), seconds_delta, plays_delta, timestamp);
+            }
         },
         .log_episode_playback_event => {
             if (payload.len < 1 + 8 + 2) return;
@@ -419,15 +468,30 @@ pub fn applyWalPayload(self: *LogsStorage, payload: []const u8) !void {
             const timestamp = std.mem.readInt(i64, payload[pos..][0..8], .little);
 
             if (id >= self.next_episode_log_id) self.next_episode_log_id = id + 1;
-            const log = schema.EpisodePlaybackLog{
-                .id = id,
-                .username = try self.allocator.dupe(u8, username),
-                .episode_id = episode_id,
-                .event_type = try self.allocator.dupe(u8, event_type),
-                .position = position,
-                .timestamp = timestamp,
-            };
-            try self.episode_playback_logs.appendOwned(log);
+            _ = position;
+            const seconds_delta: u64 = if (std.mem.eql(u8, event_type, "progress") or std.mem.eql(u8, event_type, "timeupdate")) 10 else 0;
+            const plays_delta: u64 = if (std.mem.eql(u8, event_type, "start")) 1 else 0;
+            if (seconds_delta > 0 or plays_delta > 0) {
+                try self.recordWatchBucketLocked(username, .episode, episode_id, @divFloor(timestamp, 3600), seconds_delta, plays_delta, timestamp);
+            }
+        },
+        .record_watch_bucket => {
+            if (payload.len < 4) return;
+            const media_type: schema.WatchMediaType = if (payload[1] == 0) .movie else .episode;
+            const u_len = std.mem.readInt(u16, payload[2..4], .little);
+            if (payload.len < 4 + u_len + 40) return;
+            const username = payload[4 .. 4 + u_len];
+            var pos: usize = 4 + u_len;
+            const item_id = std.mem.readInt(i64, payload[pos..][0..8], .little);
+            pos += 8;
+            const hour_epoch = std.mem.readInt(i64, payload[pos..][0..8], .little);
+            pos += 8;
+            const seconds_delta = std.mem.readInt(u64, payload[pos..][0..8], .little);
+            pos += 8;
+            const plays_delta = std.mem.readInt(u64, payload[pos..][0..8], .little);
+            pos += 8;
+            const timestamp = std.mem.readInt(i64, payload[pos..][0..8], .little);
+            try self.recordWatchBucketLocked(username, media_type, item_id, hour_epoch, seconds_delta, plays_delta, timestamp);
         },
         .log_login_attempt => {
             if (payload.len < 1 + 8 + 2) return;
@@ -527,7 +591,7 @@ pub fn replayWal(self: *LogsStorage) !usize {
 }
 
 pub fn loadSnapshot(self: *LogsStorage) !bool {
-    const content = std.Io.Dir.cwd().readFileAlloc(self.io, self.file_path, self.allocator, std.Io.Limit.limited(100 * 1024 * 1024)) catch |err| {
+    const content = std.Io.Dir.cwd().readFileAlloc(self.io, self.file_path, self.allocator, std.Io.Limit.limited(512 * 1024 * 1024)) catch |err| {
         if (err == error.FileNotFound) return false;
         return err;
     };
@@ -559,12 +623,39 @@ pub fn loadSnapshot(self: *LogsStorage) !bool {
         try self.episode_playback_progress.put(key, cloned);
     }
 
-    for (val.playback_logs) |pl| {
-        try self.playback_logs.append(pl);
+    for (val.watch_time_buckets) |wtb| {
+        try self.recordWatchBucketLocked(
+            wtb.username,
+            wtb.media_type,
+            wtb.item_id,
+            wtb.hour_epoch,
+            wtb.seconds_watched,
+            wtb.play_count,
+            wtb.last_timestamp,
+        );
     }
 
-    for (val.episode_playback_logs) |epl| {
-        try self.episode_playback_logs.append(epl);
+    // One-time migration: fold legacy v1 raw playback_logs / episode_playback_logs into watch_time_buckets
+    if (val.playback_logs.len > 0 or val.episode_playback_logs.len > 0) {
+        for (val.playback_logs) |pl| {
+            const seconds_delta: u64 = if (std.mem.eql(u8, pl.event_type, "progress") or std.mem.eql(u8, pl.event_type, "timeupdate")) 10 else 0;
+            const plays_delta: u64 = if (std.mem.eql(u8, pl.event_type, "start")) 1 else 0;
+            if (seconds_delta > 0 or plays_delta > 0) {
+                try self.recordWatchBucketLocked(pl.username, .movie, pl.movie_id, @divFloor(pl.timestamp, 3600), seconds_delta, plays_delta, pl.timestamp);
+            }
+        }
+        for (val.episode_playback_logs) |epl| {
+            const seconds_delta: u64 = if (std.mem.eql(u8, epl.event_type, "progress") or std.mem.eql(u8, epl.event_type, "timeupdate")) 10 else 0;
+            const plays_delta: u64 = if (std.mem.eql(u8, epl.event_type, "start")) 1 else 0;
+            if (seconds_delta > 0 or plays_delta > 0) {
+                try self.recordWatchBucketLocked(epl.username, .episode, epl.episode_id, @divFloor(epl.timestamp, 3600), seconds_delta, plays_delta, epl.timestamp);
+            }
+        }
+        self.uncompacted_wal_records += 1;
+        std.debug.print(
+            "LogsStorage: migrated {d} movie logs and {d} episode logs into {d} watch-time buckets.\n",
+            .{ val.playback_logs.len, val.episode_playback_logs.len, self.watch_time_buckets.count() },
+        );
     }
 
     for (val.login_logs) |ll| {
@@ -580,7 +671,8 @@ pub fn load(self: *LogsStorage) !bool {
 
     const loaded_snap = self.loadSnapshot() catch |err| blk: {
         if (err == error.FileNotFound) break :blk false;
-        std.debug.print("LogsStorage: error loading snapshot {s}: {}\n", .{ self.file_path, err });
+        self.snapshot_load_failed = true;
+        std.debug.print("LogsStorage: error loading snapshot {s}: {} (refusing to overwrite existing snapshot)\n", .{ self.file_path, err });
         break :blk false;
     };
 
@@ -589,7 +681,7 @@ pub fn load(self: *LogsStorage) !bool {
         break :blk 0;
     };
 
-    if (replayed_count > 0) {
+    if (!self.snapshot_load_failed and (replayed_count > 0 or self.uncompacted_wal_records > 0)) {
         self.snapshotLocked() catch {};
     }
 
