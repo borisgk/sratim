@@ -57,23 +57,49 @@ pub const BlockReader = struct {
             } else if (elem.id == ebml.ID_SIMPLE_BLOCK) {
                 return try self.parseBlockPayload(r, elem.size, current_pos, true);
             } else if (elem.id == ebml.ID_BLOCK_GROUP) {
-                // BlockGroup contains Block (ID 0xA1) and optional BlockDuration (ID 0x9B)
+                // BlockGroup contains Block (ID 0xA1) plus optional siblings (ReferenceBlock 0xFB, BlockDuration 0x9B, etc.).
+                // Per Matroska spec, a BlockGroup is a keyframe iff it has no ReferenceBlock child.
                 var bg_rem = elem.size;
+                var parsed_blk: ?MkvBlock = null;
+                var has_reference_block = false;
+
                 while (bg_rem > 0) {
                     const sub = (try ebml.readElementHeader(r)) orelse break;
                     current_pos.* += sub.header_size;
-                    bg_rem -= sub.header_size;
-                    const sub_size = @min(sub.size, bg_rem);
-
-                    if (sub.id == 0xA1) { // Block
-                        const blk = try self.parseBlockPayload(r, sub_size, current_pos, false);
-                        if (sub.size != ebml.UNKNOWN_SIZE) bg_rem -= sub_size;
-                        return blk;
-                    } else {
-                        try ebml.skipBytes(r, sub_size);
-                        current_pos.* += sub_size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) {
+                        if (sub.header_size > bg_rem) break;
+                        bg_rem -= sub.header_size;
                     }
-                    if (sub.size != ebml.UNKNOWN_SIZE) bg_rem -= sub_size;
+                    const sub_size = if (bg_rem == ebml.UNKNOWN_SIZE) sub.size else @min(sub.size, bg_rem);
+
+                    if (sub.id == ebml.ID_BLOCK) {
+                        parsed_blk = try self.parseBlockPayload(r, sub_size, current_pos, false);
+                    } else if (sub.id == ebml.ID_REFERENCE_BLOCK) {
+                        has_reference_block = true;
+                        if (sub_size != ebml.UNKNOWN_SIZE) {
+                            try ebml.skipBytes(r, sub_size);
+                            current_pos.* += sub_size;
+                        }
+                    } else {
+                        if (sub_size != ebml.UNKNOWN_SIZE) {
+                            try ebml.skipBytes(r, sub_size);
+                            current_pos.* += sub_size;
+                        }
+                    }
+                    if (bg_rem != ebml.UNKNOWN_SIZE and sub.size != ebml.UNKNOWN_SIZE) {
+                        bg_rem -= sub_size;
+                    } else if (bg_rem == ebml.UNKNOWN_SIZE) {
+                        break;
+                    }
+                }
+
+                if (parsed_blk) |*blk| {
+                    const is_kf = !has_reference_block;
+                    blk.is_keyframe = is_kf;
+                    for (self.queue[self.queue_head..self.queue_tail]) |*q_blk| {
+                        q_blk.is_keyframe = is_kf;
+                    }
+                    return blk.*;
                 }
             } else {
                 if (elem.size == ebml.UNKNOWN_SIZE) break;

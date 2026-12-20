@@ -23,6 +23,7 @@ pub const ID_SIMPLE_BLOCK = 0xA3;
 pub const ID_BLOCK_GROUP = 0xA0;
 pub const ID_BLOCK = 0xA1;
 pub const ID_BLOCK_DURATION = 0x9B;
+pub const ID_REFERENCE_BLOCK = 0xFB;
 pub const ID_SEEK = 0x4DBB;
 pub const ID_SEEK_ID = 0x53AB;
 pub const ID_SEEK_POSITION = 0x53AC;
