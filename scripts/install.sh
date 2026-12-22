@@ -85,33 +85,46 @@ API_URL="https://api.github.com/repos/${REPO}/releases/latest"
 if [ "$ARCH" = "x86_64" ]; then
   # Check for specialized Silvermont / Celeron N3150 build on Arch or matching CPU
   if [ "$OS" = "arch" ] || (grep -qi -E "N3150|Atom|Celeron" /proc/cpuinfo 2>/dev/null); then
-    DOWNLOAD_URL=$(curl -s "$API_URL" | grep "browser_download_url" | grep "sratim-archlinux-x86_64-silvermont" | cut -d '"' -f 4 || true)
+    DOWNLOAD_URL=$(curl -fsSL "$API_URL" | grep "browser_download_url" | grep "sratim-archlinux-x86_64-silvermont" | cut -d '"' -f 4 || true)
   fi
 
   # Default/Fallback to universal x86_64 baseline binary
   if [ -z "${DOWNLOAD_URL:-}" ]; then
-    DOWNLOAD_URL=$(curl -s "$API_URL" | grep "browser_download_url" | grep "sratim-linux-x86_64-baseline" | cut -d '"' -f 4 || true)
+    DOWNLOAD_URL=$(curl -fsSL "$API_URL" | grep "browser_download_url" | grep "sratim-linux-x86_64-baseline" | cut -d '"' -f 4 || true)
   fi
 
   # Backward compatibility fallback for older releases
   if [ -z "${DOWNLOAD_URL:-}" ]; then
-    DOWNLOAD_URL=$(curl -s "$API_URL" | grep "browser_download_url" | grep -E "sratim-(debian12|ubuntu24.04)-x86_64-baseline" | head -n1 | cut -d '"' -f 4 || true)
+    DOWNLOAD_URL=$(curl -fsSL "$API_URL" | grep "browser_download_url" | grep -E "sratim-(debian12|ubuntu24.04)-x86_64-baseline" | head -n1 | cut -d '"' -f 4 || true)
   fi
 elif [ "$ARCH" = "aarch64" ]; then
-  DOWNLOAD_URL=$(curl -s "$API_URL" | grep "browser_download_url" | grep "sratim-ubuntu-aarch64-neoverse_n1" | cut -d '"' -f 4 || true)
+  DOWNLOAD_URL=$(curl -fsSL "$API_URL" | grep "browser_download_url" | grep "sratim-ubuntu-aarch64-neoverse_n1" | cut -d '"' -f 4 || true)
 fi
 
 if [ -z "$DOWNLOAD_URL" ]; then
   log_err "Could not find the compiled binary in the latest release. Are you sure a release was published?"
 fi
 
+log_info "Downloading sratim binary..."
+TMP_BIN=$(mktemp /tmp/sratim_bin.XXXXXX)
+trap 'rm -f "$TMP_BIN"' EXIT
+curl -fsSL -o "$TMP_BIN" "$DOWNLOAD_URL"
+
+if [ ! -s "$TMP_BIN" ]; then
+  log_err "Downloaded binary is empty."
+fi
+
+# Verify ELF magic header before replacing the installed binary
+if [ "$(head -c 4 "$TMP_BIN" | od -An -tx1 | tr -d ' \n')" != "7f454c46" ]; then
+  log_err "Downloaded file is not a valid Linux ELF binary."
+fi
+
 log_info "Stopping existing sratim service if running..."
 systemctl stop sratim.service 2>/dev/null || true
 
-log_info "Downloading sratim binary..."
-curl -L -o /tmp/sratim_bin "$DOWNLOAD_URL"
-mv /tmp/sratim_bin /usr/local/bin/sratim
-chmod +x /usr/local/bin/sratim
+install -m 0755 "$TMP_BIN" /usr/local/bin/sratim
+rm -f "$TMP_BIN"
+trap - EXIT
 log_info "Installed to /usr/local/bin/sratim"
 
 # 3. System Preparation

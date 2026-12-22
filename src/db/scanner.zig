@@ -7,6 +7,66 @@ const web_utils = @import("../web/utils.zig");
 
 const max_scan_depth: usize = 16;
 
+const VisitedInodes = std.AutoHashMap(std.Io.File.INode, void);
+
+const ScanOptions = struct {
+    max_depth: usize = max_scan_depth,
+    ignore_patterns: ?[]const u8 = null,
+};
+
+fn effectiveMaxDepth(depth_limit: i32) usize {
+    if (depth_limit < 0) return max_scan_depth;
+    return @min(@as(usize, @intCast(depth_limit)), max_scan_depth);
+}
+
+/// Case-insensitive glob matcher supporting `*` and `?`.
+fn globMatchIgnoreCase(pattern: []const u8, text: []const u8) bool {
+    var p: usize = 0;
+    var t: usize = 0;
+    var star_p: ?usize = null;
+    var star_t: usize = 0;
+
+    while (t < text.len) {
+        if (p < pattern.len and (pattern[p] == '?' or std.ascii.toLower(pattern[p]) == std.ascii.toLower(text[t]))) {
+            p += 1;
+            t += 1;
+        } else if (p < pattern.len and pattern[p] == '*') {
+            star_p = p;
+            star_t = t;
+            p += 1;
+        } else if (star_p) |sp| {
+            p = sp + 1;
+            star_t += 1;
+            t = star_t;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.len and pattern[p] == '*') : (p += 1) {}
+    return p == pattern.len;
+}
+
+fn shouldIgnore(ignore_patterns: ?[]const u8, entry_name: []const u8, rel_path: []const u8) bool {
+    const raw = ignore_patterns orelse return false;
+    var it = std.mem.tokenizeAny(u8, raw, ",;\r\n");
+    while (it.next()) |raw_pat| {
+        const pat = std.mem.trim(u8, raw_pat, " \t");
+        if (pat.len == 0) continue;
+        if (globMatchIgnoreCase(pat, entry_name) or globMatchIgnoreCase(pat, rel_path)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn enterDirInode(visited: *VisitedInodes, dir: std.Io.Dir, io: std.Io) ?std.Io.File.INode {
+    const st = dir.stat(io) catch return null;
+    if (st.inode == 0) return null;
+    if (visited.contains(st.inode)) return 0; // sentinel: already visited (cycle)
+    visited.put(st.inode, {}) catch return null;
+    return st.inode;
+}
+
 fn recordShowEpisode(
     cat: *storage.SratimStorage,
     allocator: std.mem.Allocator,
@@ -40,8 +100,16 @@ fn scanShowDirRecursive(
     cur_dir: std.Io.Dir,
     rel_prefix: []const u8,
     depth: usize,
+    opts: ScanOptions,
+    visited: *VisitedInodes,
 ) !void {
-    if (depth > max_scan_depth) return;
+    if (depth > opts.max_depth) return;
+
+    const inode_token = enterDirInode(visited, cur_dir, io);
+    if (inode_token != null and inode_token.? == 0) return; // symlink cycle detected
+    defer if (inode_token) |ino| {
+        if (ino != 0) _ = visited.remove(ino);
+    };
 
     var it = cur_dir.iterate();
     while (true) {
@@ -58,14 +126,17 @@ fn scanShowDirRecursive(
             std.fs.path.join(allocator, &.{ rel_prefix, entry.name }) catch continue;
         defer allocator.free(rel_in_show);
 
+        if (shouldIgnore(opts.ignore_patterns, entry.name, rel_in_show)) continue;
+
         switch (entry.kind) {
             .directory => {
+                if (depth >= opts.max_depth) continue;
                 var sub_dir = cur_dir.openDir(io, entry.name, .{ .iterate = true }) catch |err| {
                     std.debug.print("Warning: failed to open season/sub-directory '{s}/{s}': {}\n", .{ show_name, rel_in_show, err });
                     continue;
                 };
                 defer sub_dir.close(io);
-                try scanShowDirRecursive(cat, allocator, io, show_id, show_name, sub_dir, rel_in_show, depth + 1);
+                try scanShowDirRecursive(cat, allocator, io, show_id, show_name, sub_dir, rel_in_show, depth + 1, opts, visited);
             },
             .file => {
                 if (web_utils.isVideoFile(entry.name)) {
@@ -83,11 +154,13 @@ fn scanShowDirRecursive(
                         }
                     } else |_| {}
                 }
-                if (cur_dir.openDir(io, entry.name, .{ .iterate = true })) |sub_dir_val| {
-                    var sub_dir = sub_dir_val;
-                    defer sub_dir.close(io);
-                    try scanShowDirRecursive(cat, allocator, io, show_id, show_name, sub_dir, rel_in_show, depth + 1);
-                } else |_| {}
+                if (depth < opts.max_depth) {
+                    if (cur_dir.openDir(io, entry.name, .{ .iterate = true })) |sub_dir_val| {
+                        var sub_dir = sub_dir_val;
+                        defer sub_dir.close(io);
+                        try scanShowDirRecursive(cat, allocator, io, show_id, show_name, sub_dir, rel_in_show, depth + 1, opts, visited);
+                    } else |_| {}
+                }
             },
             else => {},
         }
@@ -123,8 +196,16 @@ fn scanMovieDirRecursive(
     cur_dir: std.Io.Dir,
     rel_prefix: []const u8,
     depth: usize,
+    opts: ScanOptions,
+    visited: *VisitedInodes,
 ) !void {
-    if (depth > max_scan_depth) return;
+    if (depth > opts.max_depth) return;
+
+    const inode_token = enterDirInode(visited, cur_dir, io);
+    if (inode_token != null and inode_token.? == 0) return; // symlink cycle detected
+    defer if (inode_token) |ino| {
+        if (ino != 0) _ = visited.remove(ino);
+    };
 
     var it = cur_dir.iterate();
     while (true) {
@@ -141,14 +222,17 @@ fn scanMovieDirRecursive(
             std.fs.path.join(allocator, &.{ rel_prefix, entry.name }) catch continue;
         defer allocator.free(rel_path);
 
+        if (shouldIgnore(opts.ignore_patterns, entry.name, rel_path)) continue;
+
         switch (entry.kind) {
             .directory => {
+                if (depth >= opts.max_depth) continue;
                 var sub_dir = cur_dir.openDir(io, entry.name, .{ .iterate = true }) catch |err| {
                     std.debug.print("Warning: failed to open movie subdirectory '{s}': {}\n", .{ rel_path, err });
                     continue;
                 };
                 defer sub_dir.close(io);
-                try scanMovieDirRecursive(cat, allocator, io, library_id, sub_dir, rel_path, depth + 1);
+                try scanMovieDirRecursive(cat, allocator, io, library_id, sub_dir, rel_path, depth + 1, opts, visited);
             },
             .file => {
                 if (web_utils.isVideoFile(entry.name)) {
@@ -166,11 +250,13 @@ fn scanMovieDirRecursive(
                         }
                     } else |_| {}
                 }
-                if (cur_dir.openDir(io, entry.name, .{ .iterate = true })) |sub_dir_val| {
-                    var sub_dir = sub_dir_val;
-                    defer sub_dir.close(io);
-                    try scanMovieDirRecursive(cat, allocator, io, library_id, sub_dir, rel_path, depth + 1);
-                } else |_| {}
+                if (depth < opts.max_depth) {
+                    if (cur_dir.openDir(io, entry.name, .{ .iterate = true })) |sub_dir_val| {
+                        var sub_dir = sub_dir_val;
+                        defer sub_dir.close(io);
+                        try scanMovieDirRecursive(cat, allocator, io, library_id, sub_dir, rel_path, depth + 1, opts, visited);
+                    } else |_| {}
+                }
             },
             else => {},
         }
@@ -185,12 +271,27 @@ fn scanSingleLibraryInternal(
 ) !void {
     const cat = database.catalog orelse return error.CatalogNotConfigured;
 
+    const opts = ScanOptions{
+        .max_depth = effectiveMaxDepth(lib.depth_limit),
+        .ignore_patterns = lib.ignore_patterns,
+    };
+    var visited = VisitedInodes.init(allocator);
+    defer visited.deinit();
+
     if (lib.lib_type == .Shows) {
         var dir = std.Io.Dir.cwd().openDir(io, lib.path, .{ .iterate = true }) catch |err| {
-            std.debug.print("Failed to open library path {s}: {}\n", .{ lib.path, err });
+            std.debug.print("Failed to open library path {s}: {} (preserving existing presence flags)\n", .{ lib.path, err });
             return;
         };
         defer dir.close(io);
+
+        // Only mark existing shows/episodes absent after confirming the library root is accessible
+        cat.markAllShowsAbsent(lib.id);
+
+        const root_ino = enterDirInode(&visited, dir, io);
+        defer if (root_ino) |ino| {
+            if (ino != 0) _ = visited.remove(ino);
+        };
 
         var iterator = dir.iterate();
         while (true) {
@@ -200,6 +301,7 @@ fn scanSingleLibraryInternal(
             };
             const entry = maybe_entry orelse break;
             if (entry.name.len == 0 or entry.name[0] == '.') continue;
+            if (shouldIgnore(opts.ignore_patterns, entry.name, entry.name)) continue;
             if (entry.kind != .directory and entry.kind != .sym_link and entry.kind != .unknown) continue;
 
             var show_dir = dir.openDir(io, entry.name, .{ .iterate = true }) catch |err| {
@@ -218,16 +320,19 @@ fn scanSingleLibraryInternal(
                 .is_present = true,
             });
 
-            try scanShowDirRecursive(cat, allocator, io, show_id, entry.name, show_dir, "", 0);
+            try scanShowDirRecursive(cat, allocator, io, show_id, entry.name, show_dir, "", 0, opts, &visited);
         }
     } else {
         var dir = std.Io.Dir.cwd().openDir(io, lib.path, .{ .iterate = true }) catch |err| {
-            std.debug.print("Failed to open library path {s}: {}\n", .{ lib.path, err });
+            std.debug.print("Failed to open library path {s}: {} (preserving existing presence flags)\n", .{ lib.path, err });
             return;
         };
         defer dir.close(io);
 
-        try scanMovieDirRecursive(cat, allocator, io, lib.id, dir, "", 0);
+        // Only mark existing movies absent after confirming the library root is accessible
+        cat.markAllMoviesAbsent(lib.id);
+
+        try scanMovieDirRecursive(cat, allocator, io, lib.id, dir, "", 0, opts, &visited);
     }
 
     const current_time = std.Io.Timestamp.now(cat.io, .real).toSeconds();
@@ -239,7 +344,6 @@ fn scanSingleLibraryInternal(
 
 /// Rescans a single library configuration by its ID.
 pub fn scanLibraryById(database: *db_mod.Database, allocator: std.mem.Allocator, io: std.Io, library_id: i64) !void {
-    const cat = database.catalog orelse return error.CatalogNotConfigured;
     const lib_opt = try library_mod.getLibraryById(database, allocator, library_id);
     if (lib_opt == null) return;
     const lib = lib_opt.?;
@@ -252,18 +356,11 @@ pub fn scanLibraryById(database: *db_mod.Database, allocator: std.mem.Allocator,
 
     if (!lib.is_enabled) return;
 
-    if (lib.lib_type == .Shows) {
-        cat.markAllShowsAbsent(lib.id);
-    } else {
-        cat.markAllMoviesAbsent(lib.id);
-    }
-
     try scanSingleLibraryInternal(database, allocator, io, &lib);
 }
 
 /// Scans all enabled libraries and populates the catalog.
 pub fn scanLibraryFiles(database: *db_mod.Database, allocator: std.mem.Allocator, io: std.Io) !void {
-    const cat = database.catalog orelse return error.CatalogNotConfigured;
     const libraries = try library_mod.getLibraries(database, allocator);
     defer {
         for (libraries) |lib| {
@@ -273,16 +370,6 @@ pub fn scanLibraryFiles(database: *db_mod.Database, allocator: std.mem.Allocator
             if (lib.ignore_patterns) |pat| allocator.free(pat);
         }
         allocator.free(libraries);
-    }
-
-    // Mark all existing files as not present temporarily
-    for (libraries) |lib| {
-        if (!lib.is_enabled) continue;
-        if (lib.lib_type == .Shows) {
-            cat.markAllShowsAbsent(lib.id);
-        } else {
-            cat.markAllMoviesAbsent(lib.id);
-        }
     }
 
     for (libraries) |lib| {

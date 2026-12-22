@@ -12,6 +12,7 @@ pub const BitWriter = struct {
 
     pub inline fn writeBits(self: *BitWriter, value: u32, count: usize) !void {
         if (count == 0) return;
+        if (count > 32) return error.InvalidBitCount;
         if (self.bit_offset + count > self.buf.len * 8) return error.BufferOverflow;
 
         for (0..count) |i| {

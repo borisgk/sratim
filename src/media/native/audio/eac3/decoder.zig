@@ -79,6 +79,10 @@ pub const Eac3Decoder = struct {
         return .{};
     }
 
+    pub fn initInPlace(self: *Eac3Decoder) void {
+        self.* = .{};
+    }
+
     /// Decodes a single E-AC-3 audio frame into stereo interleaved float PCM.
     /// out_stereo_pcm must have capacity for at least num_blocks * 256 * 2 f32 samples.
     /// Returns the number of decoded stereo samples (e.g. 1536 for a 6-block frame).
@@ -90,16 +94,23 @@ pub const Eac3Decoder = struct {
         if (syncword != 0x0B77) return error.InvalidSyncword;
 
         const strmtyp = try reader.readBits(u2, 2);
+        if (strmtyp == 1) return error.DependentSubstream;
         const substreamid = try reader.readBits(u3, 3);
         _ = substreamid;
+
+        // Reset band structures unconditionally at frame start (AUD-20)
+        self.cpl_band_struct = tables.DEFAULT_CPL_BAND_STRUCT;
+        self.spx_band_struct = tables.DEFAULT_SPX_BAND_STRUCT;
 
         const frmsiz = try reader.readBits(u11, 11);
 
         const fscod = try reader.readBits(u2, 2);
+        var eff_fscod: u2 = fscod;
         var halfrate: usize = 0;
         if (fscod == 3) {
             const fscod2 = try reader.readBits(u2, 2);
             if (fscod2 == 3) return error.InvalidSampleRate;
+            eff_fscod = fscod2;
             self.sample_rate = tables.SAMPLE_RATES_HALF[fscod2];
             self.num_blocks = 6;
             halfrate = 1;
@@ -578,7 +589,7 @@ pub const Eac3Decoder = struct {
                 }
             }
 
-            // Channel bandwidth for non-reuse exponent strategies
+            // Channel bandwidth for non-reuse exponent strategies (and keep endmant consistent on EXP_REUSE, AUD-19)
             for (0..nfchans) |ch| {
                 if (exp_strategy[blk][ch + 1] != tables.EXP_REUSE) {
                     if (((self.chincpl >> @intCast(ch)) & 1) != 0) {
@@ -590,8 +601,14 @@ pub const Eac3Decoder = struct {
                         if (chbwcod > 60) return error.InvalidBitstream;
                         self.endmant[ch] = chbwcod * 3 + 73;
                     }
-                } else if (self.endmant[ch] == 0) {
-                    self.endmant[ch] = if (((self.chincpl >> @intCast(ch)) & 1) != 0) self.cplstrtmant else if (self.channel_uses_spx[ch]) self.spx_src_start_freq else 253;
+                } else {
+                    if (((self.chincpl >> @intCast(ch)) & 1) != 0) {
+                        self.endmant[ch] = self.cplstrtmant;
+                    } else if (self.channel_uses_spx[ch]) {
+                        self.endmant[ch] = self.spx_src_start_freq;
+                    } else if (self.endmant[ch] == 0) {
+                        self.endmant[ch] = 253;
+                    }
                 }
             }
 
@@ -697,7 +714,7 @@ pub const Eac3Decoder = struct {
             if (cpl_in_use[blk]) {
                 const bap_tab = if (channel_uses_aht[0]) &tables.aht_tables.HEBAP_TAB else &tables.BAP_TAB;
                 bitAllocateDirectWithTab(
-                    fscod,
+                    eff_fscod,
                     halfrate,
                     self.bai,
                     self.snr_offset[0],
@@ -719,7 +736,7 @@ pub const Eac3Decoder = struct {
                 if (self.endmant[ch] > 0) {
                     const bap_tab = if (channel_uses_aht[ch + 1]) &tables.aht_tables.HEBAP_TAB else &tables.BAP_TAB;
                     bitAllocateDirectWithTab(
-                        fscod,
+                        eff_fscod,
                         halfrate,
                         self.bai,
                         self.snr_offset[ch + 1],
@@ -741,7 +758,7 @@ pub const Eac3Decoder = struct {
             if (self.lfeon == 1) {
                 const bap_tab = if (channel_uses_aht[self.channels]) &tables.aht_tables.HEBAP_TAB else &tables.BAP_TAB;
                 bitAllocateDirectWithTab(
-                    fscod,
+                    eff_fscod,
                     halfrate,
                     self.bai,
                     self.snr_offset[self.channels],

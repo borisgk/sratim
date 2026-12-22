@@ -22,14 +22,34 @@ test "SratimStorage: CRUD, concurrency, and snapshot roundtrip" {
     defer storage.deinit();
 
     // 1. Create Users
-    const admin = try storage.createUser("admin", "hash123", "salt123", true);
-    try testing.expectEqual(@as(i64, 1), admin.id);
-    try testing.expectEqualStrings("admin", admin.username);
-    try testing.expect(admin.is_admin);
+    const admin_id = try storage.createUser("admin", "hash123", "salt123", true);
+    try testing.expectEqual(@as(i64, 1), admin_id);
+    try testing.expect(storage.isUserAdmin("admin"));
 
-    const user_lookup = storage.getUser("admin");
-    try testing.expect(user_lookup != null);
-    try testing.expectEqualStrings("admin", user_lookup.?.username);
+    var user_lookup = (try storage.getUser(allocator, "admin")) orelse return error.TestFailed;
+    defer user_lookup.deinit(allocator);
+    try testing.expectEqualStrings("admin", user_lookup.username);
+    try testing.expect(user_lookup.is_admin);
+
+    // 1b. Session revocation, role sync & owned-clone lifetime safety (WEB-06, STOR-01)
+    const bob_id = try storage.createUser("bob", "hash1", "salt1", true);
+    try storage.createSession("tok_bob", "bob", true, 9_999_999_999);
+    try storage.toggleAdminRole(bob_id);
+    {
+        var bob_sess = (try storage.getSession(allocator, "tok_bob")) orelse return error.TestFailed;
+        defer bob_sess.deinit(allocator);
+        try testing.expect(!bob_sess.is_admin);
+        // Mutating/deleting the user while caller holds cloned User/Session must not invalidate them (STOR-01)
+        var bob_clone = (try storage.getUser(allocator, "bob")) orelse return error.TestFailed;
+        defer bob_clone.deinit(allocator);
+        try storage.updateUserPasswordById(bob_id, "hash2", "salt2");
+        try testing.expectEqualStrings("hash1", bob_clone.password_hash);
+        try testing.expectEqualStrings("bob", bob_sess.username);
+    }
+    try testing.expect((try storage.getSession(allocator, "tok_bob")) == null);
+    try storage.createSession("tok_bob2", "bob", false, 9_999_999_999);
+    try storage.deleteUserById(bob_id);
+    try testing.expect((try storage.getSession(allocator, "tok_bob2")) == null);
 
     // 2. Create Library
     const lib = try storage.addLibrary("Action Movies", "/path/to/movies", .Movies);
@@ -1513,5 +1533,106 @@ test "storage: movie and episode media probe cache persists across snapshot and 
         try testing.expect(mov_changed.audio_tracks_json == null);
     }
 }
+
+test "STOR-03: Corrupt snapshot refuses to overwrite existing files in SratimStorage and LogsStorage" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const cat_snap = "tmp/test_stor03_cat.json";
+    const cat_wal = "tmp/test_stor03_cat.wal";
+    const cat_persons = "tmp/test_stor03_persons";
+    const logs_snap = "tmp/test_stor03_logs.json";
+    const logs_wal = "tmp/test_stor03_logs.wal";
+
+    defer std.Io.Dir.cwd().deleteFile(testing.io, cat_snap) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, cat_wal) catch {};
+    defer std.Io.Dir.cwd().deleteTree(testing.io, cat_persons) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, logs_snap) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, logs_wal) catch {};
+
+    const corrupt_payload = "{corrupt json";
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = cat_snap, .data = corrupt_payload });
+    try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = logs_snap, .data = corrupt_payload });
+
+    // SratimStorage: load fails, sets snapshot_load_failed, and snapshot() refuses to overwrite
+    {
+        var storage = engine.SratimStorage.init(allocator, testing.io, cat_snap, cat_wal, cat_persons);
+        defer storage.deinit();
+
+        try testing.expectError(error.SyntaxError, storage.load());
+        try testing.expect(storage.snapshot_load_failed);
+        try testing.expectError(error.SnapshotLoadFailed, storage.snapshot());
+
+        const on_disk = try std.Io.Dir.cwd().readFileAlloc(testing.io, cat_snap, allocator, std.Io.Limit.limited(4096));
+        defer allocator.free(on_disk);
+        try testing.expectEqualStrings(corrupt_payload, on_disk);
+    }
+
+    // LogsStorage: load sets snapshot_load_failed, and snapshot() refuses to overwrite
+    {
+        var logs = logs_engine.LogsStorage.init(allocator, testing.io, logs_snap, logs_wal);
+        defer logs.deinit();
+
+        _ = try logs.load();
+        try testing.expect(logs.snapshot_load_failed);
+        try testing.expectError(error.SnapshotLoadFailed, logs.snapshot());
+
+        const on_disk = try std.Io.Dir.cwd().readFileAlloc(testing.io, logs_snap, allocator, std.Io.Limit.limited(4096));
+        defer allocator.free(on_disk);
+        try testing.expectEqualStrings(corrupt_payload, on_disk);
+    }
+}
+
+test "STOR-04: Concurrent SratimStorage snapshots serialize cleanly without racing" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const snap_path = "tmp/test_stor04_concurrent.json";
+    const wal_path = "tmp/test_stor04_concurrent.wal";
+    const persons_dir = "tmp/test_stor04_persons";
+
+    defer std.Io.Dir.cwd().deleteFile(testing.io, snap_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, wal_path) catch {};
+    defer std.Io.Dir.cwd().deleteTree(testing.io, persons_dir) catch {};
+
+    var storage = engine.SratimStorage.init(allocator, testing.io, snap_path, wal_path, persons_dir);
+    defer storage.deinit();
+
+    const lib = try storage.addLibrary("Movies", "/tmp/movies", .Movies);
+    _ = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = lib.id,
+        .file_path = "Test.mkv",
+        .clean_name = "Test",
+        .is_present = true,
+    });
+
+    const Worker = struct {
+        fn run(s: *engine.SratimStorage, failed: *std.atomic.Value(bool)) void {
+            var i: usize = 0;
+            while (i < 5) : (i += 1) {
+                s.snapshot() catch {
+                    failed.store(true, .release);
+                    return;
+                };
+            }
+        }
+    };
+
+    var failed = std.atomic.Value(bool).init(false);
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*th| {
+        th.* = try std.Thread.spawn(.{}, Worker.run, .{ &storage, &failed });
+    }
+    for (threads) |th| th.join();
+
+    try testing.expect(!failed.load(.acquire));
+
+    var restored = engine.SratimStorage.init(allocator, testing.io, snap_path, wal_path, persons_dir);
+    defer restored.deinit();
+    try testing.expect(try restored.load());
+    try testing.expectEqual(@as(usize, 1), restored.countMovies());
+}
+
 
 

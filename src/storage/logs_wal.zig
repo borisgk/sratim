@@ -1,6 +1,7 @@
 const std = @import("std");
 const schema = @import("schema.zig");
 const logs_engine = @import("logs_engine.zig");
+const snapshot_mod = @import("snapshot.zig");
 const LogsStorage = logs_engine.LogsStorage;
 
 pub const WalOpcode = enum(u8) {
@@ -42,6 +43,8 @@ pub const SnapshotWriteData = struct {
 };
 
 pub fn snapshotLocked(self: *LogsStorage) !void {
+    if (self.snapshot_load_failed) return error.SnapshotLoadFailed;
+
     var pp_list = std.ArrayList(schema.PlaybackProgress).empty;
     defer pp_list.deinit(self.allocator);
     var pp_it = self.playback_progress.iterator();
@@ -71,7 +74,7 @@ pub fn snapshotLocked(self: *LogsStorage) !void {
     const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .minified });
     defer self.allocator.free(json_str);
 
-    try logs_engine.core.snapshot.saveAtomic(self.allocator, self.io, self.file_path, json_str);
+    try snapshot_mod.saveAtomicDurable(self.allocator, self.io, self.file_path, json_str);
 
     // Reset WAL file since all state is snapshotted
     const wal_file = std.Io.Dir.cwd().createFile(self.io, self.wal_path, .{}) catch return;
@@ -122,6 +125,16 @@ pub fn writeWalRecord(self: *LogsStorage, payload: []const u8) void {
     }
 }
 
+/// Truncates `s` to at most `max_bytes` without splitting a multi-byte UTF-8 codepoint.
+pub fn truncateUtf8(s: []const u8, max_bytes: usize) []const u8 {
+    if (s.len <= max_bytes) return s;
+    var end = max_bytes;
+    while (end > 0 and (s[end] & 0xC0) == 0x80) {
+        end -= 1;
+    }
+    return s[0..end];
+}
+
 pub fn writeWalRecordWatchBucket(
     self: *LogsStorage,
     username: []const u8,
@@ -133,7 +146,8 @@ pub fn writeWalRecordWatchBucket(
     timestamp: i64,
 ) void {
     var buf: [280]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.record_watch_bucket);
     pos += 1;
@@ -141,7 +155,7 @@ pub fn writeWalRecordWatchBucket(
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], item_id, .little);
     pos += 8;
@@ -158,13 +172,14 @@ pub fn writeWalRecordWatchBucket(
 
 pub fn writeWalSavePlaybackProgress(self: *LogsStorage, username: []const u8, movie_id: i64, position: f64, duration: f64, updated_at: i64) void {
     var buf: [256]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.save_playback_progress);
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], movie_id, .little);
     pos += 8;
@@ -179,13 +194,14 @@ pub fn writeWalSavePlaybackProgress(self: *LogsStorage, username: []const u8, mo
 
 pub fn writeWalSaveEpisodePlaybackProgress(self: *LogsStorage, username: []const u8, episode_id: i64, position: f64, duration: f64, updated_at: i64) void {
     var buf: [256]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.save_episode_playback_progress);
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], episode_id, .little);
     pos += 8;
@@ -200,13 +216,14 @@ pub fn writeWalSaveEpisodePlaybackProgress(self: *LogsStorage, username: []const
 
 pub fn writeWalDeletePlaybackProgress(self: *LogsStorage, username: []const u8, movie_id: i64) void {
     var buf: [256]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.delete_playback_progress);
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], movie_id, .little);
     pos += 8;
@@ -215,13 +232,14 @@ pub fn writeWalDeletePlaybackProgress(self: *LogsStorage, username: []const u8, 
 
 pub fn writeWalDeleteEpisodePlaybackProgress(self: *LogsStorage, username: []const u8, episode_id: i64) void {
     var buf: [256]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.delete_episode_playback_progress);
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], episode_id, .little);
     pos += 8;
@@ -230,8 +248,10 @@ pub fn writeWalDeleteEpisodePlaybackProgress(self: *LogsStorage, username: []con
 
 pub fn writeWalLogPlaybackEvent(self: *LogsStorage, id: i64, username: []const u8, movie_id: i64, event_type: []const u8, position: f64, timestamp: i64) void {
     var buf: [512]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
-    const ev_len: u16 = @intCast(@min(event_type.len, 100));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
+    const ev_slice = truncateUtf8(event_type, 100);
+    const ev_len: u16 = @intCast(ev_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.log_playback_event);
     pos += 1;
@@ -239,13 +259,13 @@ pub fn writeWalLogPlaybackEvent(self: *LogsStorage, id: i64, username: []const u
     pos += 8;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], movie_id, .little);
     pos += 8;
     std.mem.writeInt(u16, buf[pos..][0..2], ev_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + ev_len], event_type[0..ev_len]);
+    @memcpy(buf[pos .. pos + ev_len], ev_slice);
     pos += ev_len;
     std.mem.writeInt(u64, buf[pos..][0..8], @as(u64, @bitCast(position)), .little);
     pos += 8;
@@ -256,8 +276,10 @@ pub fn writeWalLogPlaybackEvent(self: *LogsStorage, id: i64, username: []const u
 
 pub fn writeWalLogEpisodePlaybackEvent(self: *LogsStorage, id: i64, username: []const u8, episode_id: i64, event_type: []const u8, position: f64, timestamp: i64) void {
     var buf: [512]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
-    const ev_len: u16 = @intCast(@min(event_type.len, 100));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
+    const ev_slice = truncateUtf8(event_type, 100);
+    const ev_len: u16 = @intCast(ev_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.log_episode_playback_event);
     pos += 1;
@@ -265,13 +287,13 @@ pub fn writeWalLogEpisodePlaybackEvent(self: *LogsStorage, id: i64, username: []
     pos += 8;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(i64, buf[pos..][0..8], episode_id, .little);
     pos += 8;
     std.mem.writeInt(u16, buf[pos..][0..2], ev_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + ev_len], event_type[0..ev_len]);
+    @memcpy(buf[pos .. pos + ev_len], ev_slice);
     pos += ev_len;
     std.mem.writeInt(u64, buf[pos..][0..8], @as(u64, @bitCast(position)), .little);
     pos += 8;
@@ -282,9 +304,12 @@ pub fn writeWalLogEpisodePlaybackEvent(self: *LogsStorage, id: i64, username: []
 
 pub fn writeWalLogLoginAttempt(self: *LogsStorage, id: i64, username: []const u8, status: []const u8, ip_address: []const u8, timestamp: i64) void {
     var buf: [512]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
-    const st_len: u16 = @intCast(@min(status.len, 50));
-    const ip_len: u16 = @intCast(@min(ip_address.len, 100));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
+    const st_slice = truncateUtf8(status, 50);
+    const st_len: u16 = @intCast(st_slice.len);
+    const ip_slice = truncateUtf8(ip_address, 100);
+    const ip_len: u16 = @intCast(ip_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.log_login_attempt);
     pos += 1;
@@ -292,15 +317,15 @@ pub fn writeWalLogLoginAttempt(self: *LogsStorage, id: i64, username: []const u8
     pos += 8;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     std.mem.writeInt(u16, buf[pos..][0..2], st_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + st_len], status[0..st_len]);
+    @memcpy(buf[pos .. pos + st_len], st_slice);
     pos += st_len;
     std.mem.writeInt(u16, buf[pos..][0..2], ip_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + ip_len], ip_address[0..ip_len]);
+    @memcpy(buf[pos .. pos + ip_len], ip_slice);
     pos += ip_len;
     std.mem.writeInt(i64, buf[pos..][0..8], timestamp, .little);
     pos += 8;
@@ -309,13 +334,14 @@ pub fn writeWalLogLoginAttempt(self: *LogsStorage, id: i64, username: []const u8
 
 pub fn writeWalClearFailedLogins(self: *LogsStorage, username: []const u8) void {
     var buf: [256]u8 = undefined;
-    const u_len: u16 = @intCast(@min(username.len, 200));
+    const u_slice = truncateUtf8(username, 200);
+    const u_len: u16 = @intCast(u_slice.len);
     var pos: usize = 0;
     buf[pos] = @backingInt(WalOpcode.clear_failed_logins);
     pos += 1;
     std.mem.writeInt(u16, buf[pos..][0..2], u_len, .little);
     pos += 2;
-    @memcpy(buf[pos .. pos + u_len], username[0..u_len]);
+    @memcpy(buf[pos .. pos + u_len], u_slice);
     pos += u_len;
     self.writeWalRecord(buf[0..pos]);
 }
@@ -395,7 +421,12 @@ pub fn applyWalPayload(self: *LogsStorage, payload: []const u8) !void {
             const movie_id = std.mem.readInt(i64, payload[3 + u_len ..][0..8], .little);
 
             var key_buf: [256]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch return;
+            var heap_key: ?[]u8 = null;
+            defer if (heap_key) |hk| self.allocator.free(hk);
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch blk: {
+                heap_key = try std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, movie_id });
+                break :blk heap_key.?;
+            };
             if (self.playback_progress.fetchRemove(key)) |kv| {
                 self.allocator.free(kv.key);
                 var val = kv.value;
@@ -410,7 +441,12 @@ pub fn applyWalPayload(self: *LogsStorage, payload: []const u8) !void {
             const episode_id = std.mem.readInt(i64, payload[3 + u_len ..][0..8], .little);
 
             var key_buf: [256]u8 = undefined;
-            const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch return;
+            var heap_key: ?[]u8 = null;
+            defer if (heap_key) |hk| self.allocator.free(hk);
+            const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch blk: {
+                heap_key = try std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, episode_id });
+                break :blk heap_key.?;
+            };
             if (self.episode_playback_progress.fetchRemove(key)) |kv| {
                 self.allocator.free(kv.key);
                 var val = kv.value;

@@ -6,6 +6,9 @@ const StscEntry = types.StscEntry;
 const SubtitleSample = types.SubtitleSample;
 const MediaSample = types.MediaSample;
 
+/// Upper bound on total samples per track to prevent unbounded allocation DoS from corrupt `stts` boxes (MED-05).
+pub const MAX_MP4_SAMPLES: usize = 5_000_000;
+
 /// Builds an array of SubtitleSample structs by combining STTS, STSC, STSZ, and STCO tables.
 pub fn buildSampleList(
     allocator: std.mem.Allocator,
@@ -16,9 +19,11 @@ pub fn buildSampleList(
     stsz_entries: []const u32,
     chunk_offsets: []const u64,
 ) ![]SubtitleSample {
+    if (timescale == 0) return error.InvalidTimescale;
     var total_samples: usize = 0;
     for (stts_entries) |entry| {
-        total_samples += entry.count;
+        total_samples = std.math.add(usize, total_samples, entry.count) catch return error.TooManySamples;
+        if (total_samples > MAX_MP4_SAMPLES) return error.TooManySamples;
     }
 
     if (total_samples == 0) return &[_]SubtitleSample{};
@@ -57,28 +62,30 @@ pub fn buildSampleList(
     }
 
     // 3. Map sample offsets using STSC and STCO/CO64 tables
-    var chunk_idx: usize = 0;
-    var sample_idx: usize = 0;
-    var stsc_idx: usize = 0;
+    if (stsc_entries.len > 0) {
+        var chunk_idx: usize = 0;
+        var sample_idx: usize = 0;
+        var stsc_idx: usize = 0;
 
-    while (chunk_idx < chunk_offsets.len and sample_idx < total_samples) {
-        while (stsc_idx + 1 < stsc_entries.len and
-            (chunk_idx + 1) >= stsc_entries[stsc_idx + 1].first_chunk)
-        {
-            stsc_idx += 1;
+        while (chunk_idx < chunk_offsets.len and sample_idx < total_samples) {
+            while (stsc_idx + 1 < stsc_entries.len and
+                (chunk_idx + 1) >= stsc_entries[stsc_idx + 1].first_chunk)
+            {
+                stsc_idx += 1;
+            }
+
+            const samples_in_this_chunk = stsc_entries[stsc_idx].samples_per_chunk;
+            var offset_in_chunk = chunk_offsets[chunk_idx];
+
+            var s: u32 = 0;
+            while (s < samples_in_this_chunk and sample_idx < total_samples) : (s += 1) {
+                samples[sample_idx].offset = offset_in_chunk;
+                offset_in_chunk += samples[sample_idx].size;
+                sample_idx += 1;
+            }
+
+            chunk_idx += 1;
         }
-
-        const samples_in_this_chunk = stsc_entries[stsc_idx].samples_per_chunk;
-        var offset_in_chunk = chunk_offsets[chunk_idx];
-
-        var s: u32 = 0;
-        while (s < samples_in_this_chunk and sample_idx < total_samples) : (s += 1) {
-            samples[sample_idx].offset = offset_in_chunk;
-            offset_in_chunk += samples[sample_idx].size;
-            sample_idx += 1;
-        }
-
-        chunk_idx += 1;
     }
 
     return samples;
@@ -97,9 +104,11 @@ pub fn buildMediaSampleList(
     stsz_entries: []const u32,
     chunk_offsets: []const u64,
 ) ![]MediaSample {
+    if (timescale == 0) return error.InvalidTimescale;
     var total_samples: usize = 0;
     for (stts_entries) |entry| {
-        total_samples += entry.count;
+        total_samples = std.math.add(usize, total_samples, entry.count) catch return error.TooManySamples;
+        if (total_samples > MAX_MP4_SAMPLES) return error.TooManySamples;
     }
 
     if (total_samples == 0) return &[_]MediaSample{};
@@ -166,28 +175,30 @@ pub fn buildMediaSampleList(
     }
 
     // 5. Map sample offsets using STSC and STCO/CO64 tables
-    var chunk_idx: usize = 0;
-    var sample_idx: usize = 0;
-    var stsc_idx: usize = 0;
+    if (stsc_entries.len > 0) {
+        var chunk_idx: usize = 0;
+        var sample_idx: usize = 0;
+        var stsc_idx: usize = 0;
 
-    while (chunk_idx < chunk_offsets.len and sample_idx < total_samples) {
-        while (stsc_idx + 1 < stsc_entries.len and
-            (chunk_idx + 1) >= stsc_entries[stsc_idx + 1].first_chunk)
-        {
-            stsc_idx += 1;
+        while (chunk_idx < chunk_offsets.len and sample_idx < total_samples) {
+            while (stsc_idx + 1 < stsc_entries.len and
+                (chunk_idx + 1) >= stsc_entries[stsc_idx + 1].first_chunk)
+            {
+                stsc_idx += 1;
+            }
+
+            const samples_in_this_chunk = stsc_entries[stsc_idx].samples_per_chunk;
+            var offset_in_chunk = chunk_offsets[chunk_idx];
+
+            var s: u32 = 0;
+            while (s < samples_in_this_chunk and sample_idx < total_samples) : (s += 1) {
+                samples[sample_idx].offset = offset_in_chunk;
+                offset_in_chunk += samples[sample_idx].size;
+                sample_idx += 1;
+            }
+
+            chunk_idx += 1;
         }
-
-        const samples_in_this_chunk = stsc_entries[stsc_idx].samples_per_chunk;
-        var offset_in_chunk = chunk_offsets[chunk_idx];
-
-        var s: u32 = 0;
-        while (s < samples_in_this_chunk and sample_idx < total_samples) : (s += 1) {
-            samples[sample_idx].offset = offset_in_chunk;
-            offset_in_chunk += samples[sample_idx].size;
-            sample_idx += 1;
-        }
-
-        chunk_idx += 1;
     }
 
     return samples;

@@ -114,6 +114,23 @@ pub fn getAdminStats(database: *db_mod.Database, allocator: std.mem.Allocator) !
         }
     }
 
+    var sh_cred_it = cat.show_credits.iterator();
+    while (sh_cred_it.next()) |e| {
+        const c = e.value_ptr;
+        if (cat.shows.get(c.show_id)) |sh| {
+            if (!sh.is_present) continue;
+        } else {
+            continue;
+        }
+
+        if (c.is_cast) {
+            try actors_set.put(c.person_id, {});
+        }
+        if (!c.is_cast and c.job != null and (std.ascii.eqlIgnoreCase(c.job.?, "director") or std.ascii.eqlIgnoreCase(c.job.?, "creator"))) {
+            try directors_set.put(c.person_id, {});
+        }
+    }
+
     return .{
         .total_movies = total_movies,
         .total_shows = total_shows,

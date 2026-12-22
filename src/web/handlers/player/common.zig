@@ -22,7 +22,6 @@ pub fn resolveMediaPath(
 ) !?ResolvedMedia {
     if (info_opt == null) return null;
     const media_info = info_opt.?;
-    defer allocator.free(media_info.file_path);
 
     var base_path: []u8 = undefined;
     if (library_mod.getLibraryById(database, allocator, media_info.library_id) catch null) |lib| {
@@ -86,6 +85,7 @@ pub fn resolveRequestMedia(
         metadata_mod.getMovieInfoById(database, allocator, movie_id.?) catch null
     else
         metadata_mod.getEpisodeInfoById(database, allocator, episode_id.?) catch null;
+    defer if (media_info_opt) |mi| allocator.free(mi.file_path);
 
     const resolved = resolveMediaPath(database, allocator, media_info_opt) catch |err| {
         if (err == error.PathTraversal) {
@@ -102,5 +102,41 @@ pub fn resolveRequestMedia(
         try request.respond("Media not found", .{ .status = .not_found });
         return null;
     }
+}
+
+test "resolveMediaPath borrows caller file_path without freeing it (WEB-04)" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const test_dir = "tmp/test_resolve_media_path";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, test_dir) catch {};
+
+    var storage = db_mod.engine.SratimStorage.init(
+        allocator,
+        io,
+        test_dir ++ "/sratim.json",
+        test_dir ++ "/sratim.wal",
+        test_dir ++ "/persons",
+    );
+    defer storage.deinit();
+
+    const lib = try storage.addLibrary("Test Lib", test_dir, .Movies);
+    var database = db_mod.Database{ .catalog = &storage, .logs = null };
+
+    const owned_file_path = try allocator.dupe(u8, "movie.mkv");
+    defer allocator.free(owned_file_path);
+
+    var resolved = (try resolveMediaPath(&database, allocator, .{
+        .library_id = lib.id,
+        .file_path = owned_file_path,
+    })) orelse return error.TestFailed;
+    defer resolved.deinit(allocator);
+
+    // Caller's slice must remain valid and readable after resolveMediaPath returns
+    try std.testing.expectEqualStrings("movie.mkv", owned_file_path);
+    try std.testing.expectEqualStrings("movie.mkv", resolved.file_path);
 }
 

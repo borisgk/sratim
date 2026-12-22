@@ -284,14 +284,15 @@
                         ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect><polyline points="17 2 12 7 7 2"></polyline></svg>`
                         : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><rect x="2" y="2" width="20" height="20" rx="2.18"></rect><line x1="7" y1="2" x2="7" y2="22"></line><line x1="17" y1="2" x2="17" y2="22"></line><line x1="2" y1="12" x2="22" y2="12"></line><line x1="2" y1="7" x2="7" y2="7"></line><line x1="2" y1="17" x2="7" y2="17"></line><line x1="17" y1="17" x2="22" y2="17"></line><line x1="17" y1="7" x2="22" y2="7"></line></svg>`;
 
-                    const fallbackDiv = `<div class="media-poster-thumb fallback-thumb" style="display:${posterUrl ? 'none' : 'flex'};align-items:center;justify-content:center;color:#6b7280;background:#181824;">${defaultIcon}</div>`;
-                    const posterImg = posterUrl
-                        ? `<img src="${posterUrl}" class="media-poster-thumb" alt="${item.title}" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';">${fallbackDiv}`
+                    const titleText = escapeHtml(item.title || '');
+                    const safePosterUrl = posterUrl ? escapeHtml(posterUrl) : null;
+                    const fallbackDiv = `<div class="media-poster-thumb fallback-thumb" style="display:${safePosterUrl ? 'none' : 'flex'};align-items:center;justify-content:center;color:#6b7280;background:#181824;">${defaultIcon}</div>`;
+                    const posterImg = safePosterUrl
+                        ? `<img src="${safePosterUrl}" class="media-poster-thumb" alt="${titleText}" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';">${fallbackDiv}`
                         : fallbackDiv;
 
                     const epSub = isShows && item.episodes_played ? `<span>• ${item.episodes_played} ep</span>` : '';
 
-                    const titleText = escapeHtml(item.title || '');
                     card.innerHTML = `
                         <div class="rank-badge ${rankClass}">#${rank}</div>
                         ${posterImg}
@@ -336,11 +337,12 @@
                     }
 
                     const profileUrl = getPosterUrl(item.profile_path);
+                    const safeProfileUrl = profileUrl ? escapeHtml(profileUrl) : null;
                     const nameText = escapeHtml(item.name || '');
                     const initial = item.name && item.name.length > 0 ? escapeHtml(item.name[0].toUpperCase()) : '?';
-                    const fallbackAvatar = `<div class="person-avatar-thumb" style="display:${profileUrl ? 'none' : 'flex'};align-items:center;justify-content:center;color:#ffffff;background:linear-gradient(135deg, ${isDirectors ? '#0ea5e9, #6366f1' : '#8b5cf6, #ec4899'});font-weight:700;font-size:1.1rem;">${initial}</div>`;
-                    const profileImg = profileUrl
-                        ? `<img src="${profileUrl}" class="person-avatar-thumb" alt="${nameText}" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';">${fallbackAvatar}`
+                    const fallbackAvatar = `<div class="person-avatar-thumb" style="display:${safeProfileUrl ? 'none' : 'flex'};align-items:center;justify-content:center;color:#ffffff;background:linear-gradient(135deg, ${isDirectors ? '#0ea5e9, #6366f1' : '#8b5cf6, #ec4899'});font-weight:700;font-size:1.1rem;">${initial}</div>`;
+                    const profileImg = safeProfileUrl
+                        ? `<img src="${safeProfileUrl}" class="person-avatar-thumb" alt="${nameText}" loading="lazy" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';">${fallbackAvatar}`
                         : fallbackAvatar;
 
                     const titlesText = item.titles_count ? `<span>• ${item.titles_count} ${item.titles_count === 1 ? 'title' : 'titles'}</span>` : '';
@@ -382,12 +384,14 @@
                 card1.className = 'trivia-card';
                 if (u) {
                     const uPhoto = getPosterUrl(u.profile_path);
-                    const uInitial = u.name ? u.name[0].toUpperCase() : '?';
-                    const uAvatar = uPhoto
-                        ? `<img src="${uPhoto}" class="trivia-person-thumb" alt="${u.name}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';"><div class="trivia-person-thumb" style="display:none;align-items:center;justify-content:center;color:#fff;background:linear-gradient(135deg,#0ea5e9,#6366f1);font-weight:700;">${uInitial}</div>`
+                    const safeUPhoto = uPhoto ? escapeHtml(uPhoto) : null;
+                    const uName = escapeHtml(u.name || '');
+                    const uInitial = u.name ? escapeHtml(u.name[0].toUpperCase()) : '?';
+                    const uAvatar = safeUPhoto
+                        ? `<img src="${safeUPhoto}" class="trivia-person-thumb" alt="${uName}" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';"><div class="trivia-person-thumb" style="display:none;align-items:center;justify-content:center;color:#fff;background:linear-gradient(135deg,#0ea5e9,#6366f1);font-weight:700;">${uInitial}</div>`
                         : `<div class="trivia-person-thumb" style="display:flex;align-items:center;justify-content:center;color:#fff;background:linear-gradient(135deg,#0ea5e9,#6366f1);font-weight:700;">${uInitial}</div>`;
 
-                    const samplePills = (u.sample_titles || []).map(t => `<span class="trivia-pill">${t}</span>`).join('');
+                    const samplePills = (u.sample_titles || []).map(t => `<span class="trivia-pill">${escapeHtml(t)}</span>`).join('');
                     card1.innerHTML = `
                         <div>
                             <div class="trivia-header">
@@ -404,7 +408,7 @@
                             <div class="trivia-body">
                                 <div class="trivia-main-metric">
                                     ${uAvatar}
-                                    <a href="/person?id=${u.person_id}" style="color:inherit;text-decoration:none;">${u.name}</a>
+                                    <a href="/person?id=${u.person_id}" style="color:inherit;text-decoration:none;">${uName}</a>
                                 </div>
                                 <div class="trivia-description">
                                     Appears across <strong>${u.title_count}</strong> distinct movies & shows in your collection.
@@ -436,7 +440,7 @@
                 const card2 = document.createElement('div');
                 card2.className = 'trivia-card';
                 if (c) {
-                    const samplePills = (c.shared_titles || []).map(t => `<span class="trivia-pill">${t}</span>`).join('');
+                    const samplePills = (c.shared_titles || []).map(t => `<span class="trivia-pill">${escapeHtml(t)}</span>`).join('');
                     card2.innerHTML = `
                         <div>
                             <div class="trivia-header">
@@ -455,12 +459,12 @@
                             </div>
                             <div class="trivia-body">
                                 <div class="trivia-main-metric" style="font-size:1.15rem; flex-wrap:wrap; gap:6px;">
-                                    <a href="/person?id=${c.person_a_id}" style="color:inherit;text-decoration:none;">${c.person_a_name}</a>
+                                    <a href="/person?id=${c.person_a_id}" style="color:inherit;text-decoration:none;">${escapeHtml(c.person_a_name || '')}</a>
                                     <span style="color:#9ca3af;font-weight:400;font-size:0.9rem;">&</span>
-                                    <a href="/person?id=${c.person_b_id}" style="color:inherit;text-decoration:none;">${c.person_b_name}</a>
+                                    <a href="/person?id=${c.person_b_id}" style="color:inherit;text-decoration:none;">${escapeHtml(c.person_b_name || '')}</a>
                                 </div>
                                 <div class="trivia-description">
-                                    Teamed up on <strong>${c.shared_title_count}</strong> titles (${c.person_a_role} & ${c.person_b_role}).
+                                    Teamed up on <strong>${c.shared_title_count}</strong> titles (${escapeHtml(c.person_a_role || '')} & ${escapeHtml(c.person_b_role || '')}).
                                 </div>
                                 <div class="trivia-pills-list">${samplePills}</div>
                             </div>
@@ -490,7 +494,7 @@
                 const card3 = document.createElement('div');
                 card3.className = 'trivia-card';
                 if (x) {
-                    const actorPills = (x.shared_actors || []).map(a => `<span class="trivia-pill">${a}</span>`).join('');
+                    const actorPills = (x.shared_actors || []).map(a => `<span class="trivia-pill">${escapeHtml(a)}</span>`).join('');
                     const linkA = x.title_a_is_show ? `/show?id=${x.title_a_id}` : `/details?id=${x.title_a_id}`;
                     const linkB = x.title_b_is_show ? `/show?id=${x.title_b_id}` : `/details?id=${x.title_b_id}`;
                     card3.innerHTML = `
@@ -511,9 +515,9 @@
                             </div>
                             <div class="trivia-body">
                                 <div class="trivia-main-metric" style="font-size:1.1rem; flex-wrap:wrap; gap:6px;">
-                                    <a href="${linkA}" style="color:inherit;text-decoration:none;">${x.title_a_name}</a>
+                                    <a href="${linkA}" style="color:inherit;text-decoration:none;">${escapeHtml(x.title_a_name || '')}</a>
                                     <span style="color:#9ca3af;font-weight:400;font-size:0.85rem;">✕</span>
-                                    <a href="${linkB}" style="color:inherit;text-decoration:none;">${x.title_b_name}</a>
+                                    <a href="${linkB}" style="color:inherit;text-decoration:none;">${escapeHtml(x.title_b_name || '')}</a>
                                 </div>
                                 <div class="trivia-description">
                                     Share <strong>${x.shared_actor_count}</strong> common cast members across both titles.
@@ -550,7 +554,7 @@
                     if (e.percent > 0 || e.title_count > 0 || e.seconds > 0) {
                         eraRows += `
                             <div class="era-row">
-                                <span class="era-label">${e.label}</span>
+                                <span class="era-label">${escapeHtml(e.label || '')}</span>
                                 <div class="era-bar-track">
                                     <div class="era-bar-fill" style="width: ${e.percent}%;"></div>
                                 </div>

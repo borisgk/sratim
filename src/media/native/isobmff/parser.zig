@@ -12,6 +12,7 @@ const Mp4MediaTrack = types.Mp4MediaTrack;
 const Mp4Media = types.Mp4Media;
 
 const readBoxHeader = reader.readBoxHeader;
+const readChildBoxHeader = reader.readChildBoxHeader;
 const skipBytes = reader.skipBytes;
 const isFourCC = reader.isFourCC;
 const isSubtitleHandler = reader.isSubtitleHandler;
@@ -40,8 +41,7 @@ pub fn parseMp4SubtitleTrack(
         if (isFourCC(box.type, "moov")) {
             var moov_rem = box.dataSize();
             while (moov_rem >= 8) {
-                const moov_child = (try readBoxHeader(r, file_reader.logicalPos())) orelse break;
-                moov_rem -= moov_child.header_size;
+                const moov_child = (try readChildBoxHeader(r, file_reader.logicalPos(), &moov_rem)) orelse break;
                 const child_data_size = @min(moov_child.dataSize(), moov_rem);
 
                 if (isFourCC(moov_child.type, "trak")) {
@@ -125,8 +125,7 @@ pub fn parseMp4MediaFromReader(
         if (isFourCC(box.type, "moov")) {
             var moov_rem = box.dataSize();
             while (moov_rem >= 8) {
-                const moov_child = (try readBoxHeader(r, file_reader.logicalPos())) orelse break;
-                moov_rem -= moov_child.header_size;
+                const moov_child = (try readChildBoxHeader(r, file_reader.logicalPos(), &moov_rem)) orelse break;
                 const child_data_size = @min(moov_child.dataSize(), moov_rem);
 
                 if (isFourCC(moov_child.type, "mvhd")) {
@@ -182,10 +181,16 @@ pub fn parseMp4MediaFromReader(
         }
     }
 
+    const owned_audio = try audio_tracks.toOwnedSlice(allocator);
+    errdefer {
+        for (owned_audio) |*at| at.deinit(allocator);
+        allocator.free(owned_audio);
+    }
+
     return Mp4Media{
         .timescale = media_timescale,
         .video_track = video_track,
-        .audio_tracks = try audio_tracks.toOwnedSlice(allocator),
+        .audio_tracks = owned_audio,
         .subtitle_tracks = try subtitle_tracks.toOwnedSlice(allocator),
     };
 }
@@ -214,8 +219,7 @@ pub fn findMp4KeyframePts(
         if (isFourCC(box.type, "moov")) {
             var moov_rem = box.dataSize();
             while (moov_rem >= 8) {
-                const moov_child = (try readBoxHeader(r, file_reader.logicalPos())) orelse break;
-                moov_rem -= moov_child.header_size;
+                const moov_child = (try readChildBoxHeader(r, file_reader.logicalPos(), &moov_rem)) orelse break;
                 const child_data_size = @min(moov_child.dataSize(), moov_rem);
 
                 if (isFourCC(moov_child.type, "trak")) {
@@ -259,15 +263,13 @@ fn parseVideoTrackKeyframes(
     var has_stss = false;
 
     while (trak_rem >= 8) {
-        const child = (try readBoxHeader(r, 0)) orelse break;
-        trak_rem -= child.header_size;
+        const child = (try readChildBoxHeader(r, 0, &trak_rem)) orelse break;
         const child_data_size = @min(child.dataSize(), trak_rem);
 
         if (isFourCC(child.type, "mdia")) {
             var mdia_rem = child_data_size;
             while (mdia_rem >= 8) {
-                const mdia_child = (try readBoxHeader(r, 0)) orelse break;
-                mdia_rem -= mdia_child.header_size;
+                const mdia_child = (try readChildBoxHeader(r, 0, &mdia_rem)) orelse break;
                 const m_data_size = @min(mdia_child.dataSize(), mdia_rem);
 
                 if (isFourCC(mdia_child.type, "mdhd")) {
@@ -299,15 +301,13 @@ fn parseVideoTrackKeyframes(
                 } else if (isFourCC(mdia_child.type, "minf")) {
                     var minf_rem = m_data_size;
                     while (minf_rem >= 8) {
-                        const minf_child = (try readBoxHeader(r, 0)) orelse break;
-                        minf_rem -= minf_child.header_size;
+                        const minf_child = (try readChildBoxHeader(r, 0, &minf_rem)) orelse break;
                         const minf_data_size = @min(minf_child.dataSize(), minf_rem);
 
                         if (isFourCC(minf_child.type, "stbl")) {
                             var stbl_rem = minf_data_size;
                             while (stbl_rem >= 8) {
-                                const stbl_child = (try readBoxHeader(r, 0)) orelse break;
-                                stbl_rem -= stbl_child.header_size;
+                                const stbl_child = (try readChildBoxHeader(r, 0, &stbl_rem)) orelse break;
                                 const stbl_data_size = @min(stbl_child.dataSize(), stbl_rem);
 
                                 if (isFourCC(stbl_child.type, "stts")) {
@@ -484,15 +484,49 @@ fn calculateKeyframePts(
 
         return best_pts;
     } else {
+        if (timescale == 0) return 0.0;
         var current_dts: u64 = 0;
         var best_pts: f64 = 0.0;
+
+        if (ctts.len == 0) {
+            // O(1) per stts entry when no CTTS table is present (MED-05)
+            const target_dts_f = start_time * ts_f;
+            for (stts) |entry| {
+                if (entry.count == 0) continue;
+                const start_sec = @as(f64, @floatFromInt(current_dts)) / ts_f;
+                if (start_sec > start_time) return best_pts;
+                if (entry.delta == 0) {
+                    best_pts = start_sec;
+                    continue;
+                }
+                const entry_span: u64 = @as(u64, entry.count - 1) * @as(u64, entry.delta);
+                const last_dts = current_dts +| entry_span;
+                const last_sec = @as(f64, @floatFromInt(last_dts)) / ts_f;
+                if (last_sec <= start_time) {
+                    best_pts = last_sec;
+                    current_dts = current_dts +| (@as(u64, entry.count) * @as(u64, entry.delta));
+                } else {
+                    const diff_ticks = target_dts_f - @as(f64, @floatFromInt(current_dts));
+                    const steps: u64 = if (diff_ticks > 0) @intFromFloat(@floor(diff_ticks / @as(f64, @floatFromInt(entry.delta)))) else 0;
+                    const clamped_steps = @min(steps, @as(u64, entry.count - 1));
+                    const best_dts = current_dts +| (clamped_steps * @as(u64, entry.delta));
+                    return @as(f64, @floatFromInt(best_dts)) / ts_f;
+                }
+            }
+            return best_pts;
+        }
+
         var ctts_idx: usize = 0;
-        var ctts_rem: u32 = if (ctts.len > 0) ctts[0].count else 0;
+        var ctts_rem: u32 = ctts[0].count;
+        var scanned: usize = 0;
+        const max_scan: usize = 5_000_000;
 
         for (stts) |entry| {
             for (0..entry.count) |_| {
+                if (scanned >= max_scan) return best_pts;
+                scanned += 1;
                 var pts_val: u64 = current_dts;
-                if (ctts.len > 0 and ctts_idx < ctts.len) {
+                if (ctts_idx < ctts.len) {
                     const pts_calc = @as(i64, @intCast(current_dts)) + @as(i64, ctts[ctts_idx].offset);
                     pts_val = if (pts_calc >= 0) @intCast(pts_calc) else 0;
                     ctts_rem -= 1;

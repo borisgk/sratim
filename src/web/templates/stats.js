@@ -486,22 +486,32 @@
             }
         }
         if (!origCodec) origCodec = 'AAC';
-        fields.origAudioCodec.innerHTML = `<span class="stats-badge-tag stats-badge-codec">${origCodec}</span>`;
+        const setTaggedValue = (el, badgeClass, badgeText, suffixText) => {
+            el.textContent = '';
+            const span = document.createElement('span');
+            span.className = `stats-badge-tag ${badgeClass}`;
+            span.textContent = badgeText;
+            el.appendChild(span);
+            if (suffixText) {
+                el.appendChild(document.createTextNode(` ${suffixText}`));
+            }
+        };
+        setTaggedValue(fields.origAudioCodec, 'stats-badge-codec', origCodec, '');
 
         // 8. Stream Engine
-        const se = statsState.streamEngine;
+        const se = String(statsState.streamEngine || '');
         if (se.includes('native')) {
-            fields.streamEngine.innerHTML = `<span class="stats-badge-tag stats-badge-native">Zero-Copy</span> ${se}`;
+            setTaggedValue(fields.streamEngine, 'stats-badge-native', 'Zero-Copy', se);
         } else {
-            fields.streamEngine.innerHTML = `<span class="stats-badge-tag stats-badge-ffmpeg">FFmpeg</span> ${se}`;
+            setTaggedValue(fields.streamEngine, 'stats-badge-ffmpeg', 'FFmpeg', se);
         }
 
         // 9. Audio Transcoder
-        const ae = statsState.audioEngine;
+        const ae = String(statsState.audioEngine || '');
         if (ae.includes('native')) {
-            fields.audioEngine.innerHTML = `<span class="stats-badge-tag stats-badge-native">Pure Zig</span> ${ae}`;
+            setTaggedValue(fields.audioEngine, 'stats-badge-native', 'Pure Zig', ae);
         } else {
-            fields.audioEngine.innerHTML = `<span class="stats-badge-tag stats-badge-ffmpeg">FFmpeg</span> ${ae}`;
+            setTaggedValue(fields.audioEngine, 'stats-badge-ffmpeg', 'FFmpeg', ae);
         }
 
         // 10. Active Audio Track

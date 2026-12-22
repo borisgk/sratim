@@ -44,6 +44,7 @@ pub const ID_CUE_TIME = 0xB3;
 pub const ID_CUE_TRACK_POSITIONS = 0xB7;
 pub const ID_CUE_TRACK = 0xF7;
 pub const ID_CUE_CLUSTER_POSITION = 0xF1;
+pub const ID_CONTENT_ENCODINGS = 0x6D80;
 
 pub const UNKNOWN_SIZE: u64 = std.math.maxInt(u64);
 
@@ -143,6 +144,20 @@ pub fn readElementHeader(r: *std.Io.Reader) !?ElementHeader {
         .size = size_res.size,
         .header_size = id_res.bytes_read + size_res.bytes_read,
     };
+}
+
+/// Reads a child EBML element header bounded by `rem.*`, preventing `rem -= header_size` underflows (MED-07).
+pub fn readChildElementHeader(r: *std.Io.Reader, rem: *u64) !?ElementHeader {
+    if (rem.* == 0) return null;
+    const elem = (try readElementHeader(r)) orelse return null;
+    if (rem.* != UNKNOWN_SIZE) {
+        if (elem.header_size > rem.*) {
+            rem.* = 0;
+            return null;
+        }
+        rem.* -= elem.header_size;
+    }
+    return elem;
 }
 
 /// Reads an unsigned integer of `size` bytes (big-endian).

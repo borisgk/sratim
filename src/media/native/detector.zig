@@ -136,6 +136,21 @@ const LATIN_KEYWORDS = [_]LatinWordMatch{
 };
 
 /// Detects the language of a subtitle text snippet.
+fn containsWordIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0 or needle.len > haystack.len) return false;
+    var start: usize = 0;
+    while (start + needle.len <= haystack.len) {
+        const rel = std.ascii.findIgnoreCase(haystack[start..], needle) orelse return false;
+        const pos = start + rel;
+        const before_ok = (pos == 0) or !std.ascii.isAlphabetic(haystack[pos - 1]);
+        const after_pos = pos + needle.len;
+        const after_ok = (after_pos == haystack.len) or !std.ascii.isAlphabetic(haystack[after_pos]);
+        if (before_ok and after_ok) return true;
+        start = pos + 1;
+    }
+    return false;
+}
+
 pub fn detectLanguage(raw_text: []const u8) ?LanguageInfo {
     if (raw_text.len == 0) return null;
 
@@ -196,7 +211,7 @@ pub fn detectLanguage(raw_text: []const u8) ?LanguageInfo {
     var best_lang: ?LanguageInfo = null;
 
     for (LATIN_KEYWORDS) |kw| {
-        if (std.ascii.findIgnoreCase(raw_text, kw.word) != null) {
+        if (containsWordIgnoreCase(raw_text, kw.word)) {
             const score = kw.weight + @as(u32, @intCast(kw.word.len * 5));
             if (score > best_score) {
                 best_score = score;

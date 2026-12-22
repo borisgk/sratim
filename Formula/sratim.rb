@@ -56,6 +56,6 @@ class Sratim < Formula
   end
 
   test do
-    system "#{bin}/sratim", "--help" rescue nil
+    assert_match "Sratim", shell_output("#{bin}/sratim --help")
   end
 end

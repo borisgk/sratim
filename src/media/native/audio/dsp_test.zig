@@ -87,3 +87,18 @@ test "HermiteResampler 24000 to 48000 Hz zero cumulative drift across chunks" {
     // 50 * 1024 in = 51,200 samples. Total out is 102,400 - 4 (initial 4-sample latency) = 102,396.
     try std.testing.expectEqual(@as(usize, 102396), total_out);
 }
+
+test "AUD-03: HermiteResampler handles ratio > 3.0 (192 kHz -> 48 kHz) without OOB or underflow" {
+    var resampler = HermiteResampler.init(192000, 48000);
+    var input: [1024]f32 = undefined;
+    for (0..input.len) |i| {
+        input[i] = @sin(@as(f32, @floatFromInt(i)) * 0.05);
+    }
+    var output: [512]f32 = undefined;
+    var total_out: usize = 0;
+    for (0..10) |_| {
+        total_out += resampler.process(&input, &output);
+    }
+    // 10 * 1024 / 4 = 2560 expected samples (minus tiny boundary latency)
+    try std.testing.expect(total_out >= 2550 and total_out <= 2560);
+}

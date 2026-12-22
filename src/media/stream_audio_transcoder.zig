@@ -20,15 +20,17 @@ pub const EncodedAacFrame = struct {
 pub const StreamAudioTranscoder = struct {
     pub const Decoder = union(enum) {
         ac3: ac3_dec.Ac3Decoder,
-        eac3: eac3_dec.Eac3Decoder,
+        eac3: *eac3_dec.Eac3Decoder,
         aac: aac_dec.AacDecoder,
         mp3: mp3_dec.Mp3Decoder,
-        dts: dts_dec.DtsDecoder,
+        dts: *dts_dec.DtsDecoder,
     };
 
     allocator: std.mem.Allocator = std.heap.smp_allocator,
     target_channels: u8 = 2,
     is_pure_native: bool = true,
+    current_in_rate: u32 = 48000,
+    has_encoded: bool = false,
     native_fifo: audio_fifo.AudioFifo,
     native_aac_enc: aac_enc.AacEncoder,
     decoder: Decoder,
@@ -107,20 +109,25 @@ pub const StreamAudioTranscoder = struct {
 
         const dec_union: Decoder = if (is_ac3)
             .{ .ac3 = ac3_dec.Ac3Decoder.init() }
-        else if (is_eac3)
-            .{ .eac3 = eac3_dec.Eac3Decoder.init() }
-        else if (is_aac)
+        else if (is_eac3) blk: {
+            const eac3_ptr = try allocator.create(eac3_dec.Eac3Decoder);
+            eac3_ptr.initInPlace();
+            break :blk .{ .eac3 = eac3_ptr };
+        } else if (is_aac)
             .{ .aac = aac_dec_inst.? }
         else if (is_mp3)
             .{ .mp3 = mp3_dec.Mp3Decoder.init() }
-        else if (is_dts)
-            .{ .dts = dts_dec.DtsDecoder.init() }
-        else
-            return error.UnsupportedAudioCodec;
+        else if (is_dts) blk: {
+            const dts_ptr = try allocator.create(dts_dec.DtsDecoder);
+            dts_ptr.initInPlace();
+            break :blk .{ .dts = dts_ptr };
+        } else return error.UnsupportedAudioCodec;
 
         self.* = .{
             .allocator = allocator,
             .is_pure_native = true,
+            .current_in_rate = if (effective_sample_rate > 0) effective_sample_rate else 48000,
+            .has_encoded = false,
             .native_fifo = audio_fifo.AudioFifo.init(allocator),
             .native_aac_enc = aac_enc.AacEncoder.init(48000, 192000),
             .decoder = dec_union,
@@ -128,6 +135,18 @@ pub const StreamAudioTranscoder = struct {
             .resampler_r = if (needs_resample) dsp.HermiteResampler.init(effective_sample_rate, 48000) else null,
         };
         return self;
+    }
+
+    fn ensureResamplerRate(self: *StreamAudioTranscoder, rate: u32) void {
+        if (rate == 0 or rate == self.current_in_rate) return;
+        self.current_in_rate = rate;
+        if (rate != 48000) {
+            self.resampler_l = dsp.HermiteResampler.init(rate, 48000);
+            self.resampler_r = dsp.HermiteResampler.init(rate, 48000);
+        } else {
+            self.resampler_l = null;
+            self.resampler_r = null;
+        }
     }
 
     /// Feeds a raw audio packet from demuxer into the transcoder and collects any ready AAC frames.
@@ -142,6 +161,7 @@ pub const StreamAudioTranscoder = struct {
                 var stereo_interleaved: [1536 * 2]f32 = undefined;
                 if (dec.decodeFrame(raw_payload, &stereo_interleaved)) |n_samples| {
                     if (n_samples > 0) {
+                        self.ensureResamplerRate(dec.sample_rate);
                         var planar_l: [1536]f32 = undefined;
                         var planar_r: [1536]f32 = undefined;
                         for (0..n_samples) |i| {
@@ -155,19 +175,40 @@ pub const StreamAudioTranscoder = struct {
                     try self.injectConcealmentSilence(allocator, 1536, out_frames);
                 }
             },
-            .eac3 => |*dec| {
-                var stereo_interleaved: [1536 * 2]f32 = undefined;
-                if (dec.decodeFrame(raw_payload, &stereo_interleaved)) |n_samples| {
-                    if (n_samples > 0) {
-                        var planar_l: [1536]f32 = undefined;
-                        var planar_r: [1536]f32 = undefined;
-                        for (0..n_samples) |i| {
-                            planar_l[i] = stereo_interleaved[i * 2];
-                            planar_r[i] = stereo_interleaved[i * 2 + 1];
-                        }
-                        try self.writePlanarAndDrain(allocator, planar_l[0..n_samples], planar_r[0..n_samples], out_frames);
+            .eac3 => |dec| {
+                // E-AC-3 packets may contain multiple concatenated syncframes (independent + dependent substreams, AUD-18)
+                var off: usize = 0;
+                var decoded_any = false;
+                while (off + 6 <= raw_payload.len) {
+                    if (raw_payload[off] != 0x0B or raw_payload[off + 1] != 0x77) {
+                        off += 1;
+                        continue;
                     }
-                } else |_| {
+                    const strmtyp = (raw_payload[off + 2] >> 6) & 3;
+                    const frmsiz = (@as(usize, raw_payload[off + 2] & 0x07) << 8) | raw_payload[off + 3];
+                    const frame_bytes = (frmsiz + 1) * 2;
+                    if (frame_bytes < 6 or off + frame_bytes > raw_payload.len) break;
+
+                    // Skip dependent substreams (strmtyp == 1); decode independent substreams (strmtyp == 0 or 2)
+                    if (strmtyp != 1) {
+                        var stereo_interleaved: [1536 * 2]f32 = undefined;
+                        if (dec.decodeFrame(raw_payload[off .. off + frame_bytes], &stereo_interleaved)) |n_samples| {
+                            if (n_samples > 0) {
+                                decoded_any = true;
+                                self.ensureResamplerRate(dec.sample_rate);
+                                var planar_l: [1536]f32 = undefined;
+                                var planar_r: [1536]f32 = undefined;
+                                for (0..n_samples) |i| {
+                                    planar_l[i] = stereo_interleaved[i * 2];
+                                    planar_r[i] = stereo_interleaved[i * 2 + 1];
+                                }
+                                try self.writePlanarAndDrain(allocator, planar_l[0..n_samples], planar_r[0..n_samples], out_frames);
+                            }
+                        } else |_| {}
+                    }
+                    off += frame_bytes;
+                }
+                if (!decoded_any) {
                     try self.injectConcealmentSilence(allocator, 1536, out_frames);
                 }
             },
@@ -175,6 +216,7 @@ pub const StreamAudioTranscoder = struct {
                 var stereo_interleaved: [2048]f32 = undefined;
                 if (dec.decodeFrame(raw_payload, &stereo_interleaved)) |n_samples| {
                     if (n_samples > 0) {
+                        self.ensureResamplerRate(dec.sample_rate);
                         var planar_l: [1024]f32 = undefined;
                         var planar_r: [1024]f32 = undefined;
                         for (0..n_samples) |i| {
@@ -191,6 +233,7 @@ pub const StreamAudioTranscoder = struct {
                 var stereo_interleaved: [1152 * 2]f32 = undefined;
                 if (dec.decodeFrame(raw_payload, &stereo_interleaved)) |n_samples| {
                     if (n_samples > 0) {
+                        self.ensureResamplerRate(dec.sample_rate);
                         var planar_l: [1152]f32 = undefined;
                         var planar_r: [1152]f32 = undefined;
                         for (0..n_samples) |i| {
@@ -203,10 +246,13 @@ pub const StreamAudioTranscoder = struct {
                     try self.injectConcealmentSilence(allocator, 1152, out_frames);
                 }
             },
-            .dts => |*dec| {
+            .dts => |dec| {
                 var stereo_interleaved: [2048 * 2]f32 = undefined;
                 if (dec.decodeFrame(raw_payload, &stereo_interleaved)) |n_samples| {
                     if (n_samples > 0) {
+                        if (dec.last_header) |hdr| {
+                            self.ensureResamplerRate(hdr.sample_rate);
+                        }
                         var planar_l: [2048]f32 = undefined;
                         var planar_r: [2048]f32 = undefined;
                         for (0..n_samples) |i| {
@@ -257,12 +303,22 @@ pub const StreamAudioTranscoder = struct {
         out_frames: *std.ArrayList(EncodedAacFrame),
     ) !void {
         if (self.resampler_l) |*rl| {
+            // Feed in chunks of <= 256 input samples so high upsample ratios (e.g. 8 kHz -> 48 kHz = 6x)
+            // never exceed the 4096-sample output buffer and drop unconsumed input samples (AUD-15).
             var resampled_l: [4096]f32 = undefined;
             var resampled_r: [4096]f32 = undefined;
-            const out_l_cnt = rl.process(planar_l, &resampled_l);
-            const out_r_cnt = if (self.resampler_r) |*rr| rr.process(planar_r, &resampled_r) else out_l_cnt;
-            const out_cnt = @min(out_l_cnt, out_r_cnt);
-            try self.native_fifo.write(resampled_l[0..out_cnt], resampled_r[0..out_cnt]);
+            const total_in = @min(planar_l.len, planar_r.len);
+            var pos: usize = 0;
+            while (pos < total_in) {
+                const chunk = @min(total_in - pos, 256);
+                const out_l_cnt = rl.process(planar_l[pos .. pos + chunk], &resampled_l);
+                const out_r_cnt = if (self.resampler_r) |*rr| rr.process(planar_r[pos .. pos + chunk], &resampled_r) else out_l_cnt;
+                const out_cnt = @min(out_l_cnt, out_r_cnt);
+                if (out_cnt > 0) {
+                    try self.native_fifo.write(resampled_l[0..out_cnt], resampled_r[0..out_cnt]);
+                }
+                pos += chunk;
+            }
         } else {
             try self.native_fifo.write(planar_l, planar_r);
         }
@@ -277,6 +333,7 @@ pub const StreamAudioTranscoder = struct {
 
             var aac_frame_buf: [8192]u8 = undefined;
             const aac_len = try self.native_aac_enc.encodeFrame(&planar_l, &planar_r, &aac_frame_buf);
+            self.has_encoded = true;
 
             const frame_buf = try allocator.alloc(u8, aac_len);
             errdefer allocator.free(frame_buf);
@@ -314,49 +371,53 @@ pub const StreamAudioTranscoder = struct {
     }
 
     /// Drops audio samples from the FIFO if audio has drifted ahead of video.
-    /// Applies a smooth cross-fade to prevent step discontinuities (clicks/pops).
+    /// Advances past the dropped samples and applies a smooth fade-in ramp to prevent clicks.
     pub fn dropSamples(self: *StreamAudioTranscoder, count: usize) void {
         const avail = self.native_fifo.size();
         if (avail <= count) {
             self.native_fifo.clear();
             return;
         }
-        const fade_len: usize = 32;
-        if (avail >= count + fade_len) {
-            // Apply quick linear ramp out on pre-drop samples
-            const left_slice = self.native_fifo.left.items[self.native_fifo.read_pos..];
-            const right_slice = self.native_fifo.right.items[self.native_fifo.read_pos..];
-            for (0..fade_len) |i| {
-                const w = @as(f32, @floatFromInt(fade_len - 1 - i)) / @as(f32, @floatFromInt(fade_len));
-                left_slice[i] *= w;
-                right_slice[i] *= w;
-            }
-            self.native_fifo.read_pos += count;
-            // Ramp in the post-drop samples
-            const new_l = self.native_fifo.left.items[self.native_fifo.read_pos..];
-            const new_r = self.native_fifo.right.items[self.native_fifo.read_pos..];
-            for (0..fade_len) |i| {
-                const w = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fade_len));
-                new_l[i] *= w;
-                new_r[i] *= w;
-            }
-        } else {
-            self.native_fifo.read_pos += count;
+        self.native_fifo.read_pos += count;
+        const remaining = self.native_fifo.size();
+        const fade_len: usize = @min(remaining, 32);
+        const new_l = self.native_fifo.left.items[self.native_fifo.read_pos..];
+        const new_r = self.native_fifo.right.items[self.native_fifo.read_pos..];
+        for (0..fade_len) |i| {
+            const w = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(fade_len));
+            new_l[i] *= w;
+            new_r[i] *= w;
         }
     }
 
-    /// Flushes any remaining samples in the FIFO and encoder queue.
+    /// Flushes any remaining samples in the FIFO and the AAC encoder's 1024-sample MDCT overlap lookahead.
     pub fn flush(self: *StreamAudioTranscoder, allocator: std.mem.Allocator, out_frames: *std.ArrayList(EncodedAacFrame)) !void {
+        try self.drainNativeFifo(allocator, out_frames);
         const remaining_samples = self.native_fifo.size();
         if (remaining_samples > 0) {
-            var planar_l: [1024]f32 = undefined;
-            var planar_r: [1024]f32 = undefined;
-            @memset(&planar_l, 0.0);
-            @memset(&planar_r, 0.0);
+            var planar_l: [1024]f32 = @splat(0.0);
+            var planar_r: [1024]f32 = @splat(0.0);
             _ = self.native_fifo.read(&planar_l, &planar_r);
 
-            var aac_frame_buf: [2048]u8 = undefined;
+            var aac_frame_buf: [8192]u8 = undefined;
             const aac_len = try self.native_aac_enc.encodeFrame(&planar_l, &planar_r, &aac_frame_buf);
+            self.has_encoded = true;
+
+            const frame_buf = try allocator.alloc(u8, aac_len);
+            errdefer allocator.free(frame_buf);
+            @memcpy(frame_buf, aac_frame_buf[0..aac_len]);
+
+            try out_frames.append(allocator, EncodedAacFrame{
+                .data = frame_buf,
+                .sample_count = 1024,
+            });
+        }
+        // Flush the encoder's 1024-sample MDCT overlap-add lookahead buffer
+        if (self.has_encoded) {
+            const zeros: [1024]f32 = @splat(0.0);
+            var aac_frame_buf: [8192]u8 = undefined;
+            const aac_len = try self.native_aac_enc.encodeFrame(&zeros, &zeros, &aac_frame_buf);
+            self.has_encoded = false;
 
             const frame_buf = try allocator.alloc(u8, aac_len);
             errdefer allocator.free(frame_buf);
@@ -370,6 +431,11 @@ pub const StreamAudioTranscoder = struct {
     }
 
     pub fn deinit(self: *StreamAudioTranscoder) void {
+        switch (self.decoder) {
+            .eac3 => |ptr| self.allocator.destroy(ptr),
+            .dts => |ptr| self.allocator.destroy(ptr),
+            else => {},
+        }
         self.native_fifo.deinit();
         self.allocator.destroy(self);
     }

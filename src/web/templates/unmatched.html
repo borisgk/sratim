@@ -206,7 +206,8 @@
             }
             container.innerHTML = '<div style="color: #9ca3af; text-align: center; padding: 20px;">Searching TMDB...</div>';
             try {
-                const res = await fetch('/api/metadata/search?query=' + encodeURIComponent(query));
+                const searchType = currentTargetType === 'show' ? 'show' : 'movie';
+                const res = await fetch('/api/metadata/search?query=' + encodeURIComponent(query) + '&type=' + encodeURIComponent(searchType));
                 if (!res.ok) throw new Error('Search failed');
                 const results = await res.json();
                 if (!results || results.length === 0) {

@@ -147,6 +147,16 @@ pub fn handleStream(
     const is_native = (config.media_engine.streamer == .native);
     const audio_mode_str = if (config.media_engine.audio_transcoder == .native) "native-aac" else "ffmpeg";
 
+    var safe_audio_codec_buf: [64]u8 = undefined;
+    var safe_audio_codec_len: usize = 0;
+    for (orig_audio_codec) |ch| {
+        if (ch >= 0x20 and ch < 0x7F and safe_audio_codec_len < safe_audio_codec_buf.len) {
+            safe_audio_codec_buf[safe_audio_codec_len] = ch;
+            safe_audio_codec_len += 1;
+        }
+    }
+    const safe_audio_codec = if (safe_audio_codec_len > 0) safe_audio_codec_buf[0..safe_audio_codec_len] else "AAC";
+
     var resp = try request.respondStreaming(resp_buf, .{
         .respond_options = .{
             .status = .ok,
@@ -162,7 +172,7 @@ pub fn handleStream(
                 .{ .name = "x-actual-start-time", .value = actual_start_str },
                 .{ .name = "x-stream-engine", .value = if (is_native) "native-fmp4" else "ffmpeg" },
                 .{ .name = "x-audio-engine", .value = audio_mode_str },
-                .{ .name = "x-original-audio-codec", .value = orig_audio_codec },
+                .{ .name = "x-original-audio-codec", .value = safe_audio_codec },
             },
         },
     });

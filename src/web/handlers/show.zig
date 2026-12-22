@@ -68,7 +68,7 @@ pub fn handleShow(
         if (c.is_cast) cast_count += 1;
     }
 
-    const is_force_refresh = std.mem.indexOf(u8, request.head.target, "refresh=1") != null;
+    const is_force_refresh = is_admin and std.mem.indexOf(u8, request.head.target, "refresh=1") != null;
     const is_incomplete = (cast_count <= 2 and !markAndCheckShowRechecked(show.id));
     const should_fetch = (show.tmdb_id != null and show.tmdb_id.? > 0) and (is_force_refresh or !show.credits_fetched or is_incomplete);
 

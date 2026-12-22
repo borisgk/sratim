@@ -161,6 +161,7 @@ pub fn fetchShowCredits(
     defer crew_list.deinit(arena_alloc);
 
     // 1. Process creators from created_by
+    var added_creators: usize = 0;
     for (parsed.value.created_by) |cb| {
         if (cb.id == 0 or cb.name.len == 0) continue;
         try crew_list.append(arena_alloc, .{
@@ -170,6 +171,7 @@ pub fn fetchShowCredits(
             .department = "Writing",
             .profile_path = cb.profile_path,
         });
+        added_creators += 1;
     }
 
     // 2. Process cast from aggregate_credits
@@ -215,8 +217,8 @@ pub fn fetchShowCredits(
         }
     }
 
-    // Fallback crew if aggregate_credits crew was empty
-    if (crew_list.items.len == parsed.value.created_by.len) {
+    // Fallback crew if aggregate_credits crew was empty (MED-27)
+    if (crew_list.items.len == added_creators) {
         if (parsed.value.credits) |cr| {
             for (cr.crew) |c| {
                 if (c.id == 0 or c.name.len == 0) continue;

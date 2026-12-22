@@ -5,6 +5,34 @@ const streamer = @import("../streamer.zig");
 const transcoder_mod = @import("../transcoder.zig");
 const config_mod = @import("../../config.zig");
 
+const StsdAudioParams = struct {
+    fourcc: [4]u8 = "mp4a".*,
+    channels: u16 = 2,
+    sample_rate: u32 = 48000,
+};
+
+/// Parses AudioSampleEntry fields from raw `stsd` FullBox bytes (MED-03).
+/// Layout: [0..16] stsd FullBox header, [16..20] entry size, [20..24] fourcc,
+/// [24..40] reserved/dref/reserved2, [40..42] channelcount, [48..52] 16.16 samplerate.
+pub fn parseStsdAudioParams(stsd_raw: []const u8, fallback_timescale: u32) StsdAudioParams {
+    var params = StsdAudioParams{
+        .sample_rate = if (fallback_timescale > 0) fallback_timescale else 48000,
+    };
+    if (stsd_raw.len >= 24) {
+        params.fourcc = stsd_raw[20..24].*;
+    }
+    if (stsd_raw.len >= 42) {
+        const ch = std.mem.readInt(u16, stsd_raw[40..42], .big);
+        if (ch > 0) params.channels = ch;
+    }
+    if (stsd_raw.len >= 52) {
+        const sr_fixed = std.mem.readInt(u32, stsd_raw[48..52], .big);
+        const sr = sr_fixed >> 16;
+        if (sr > 0) params.sample_rate = sr;
+    }
+    return params;
+}
+
 /// Checks whether an already parsed Mp4Media structure can be streamed natively.
 pub fn canStreamParsedMp4(
     media: *const isobmff.Mp4Media,
@@ -29,16 +57,9 @@ pub fn canStreamParsedMp4(
     }
 
     if (selected_audio_track) |at| {
-        var audio_fourcc: [4]u8 = "mp4a".*;
-        var audio_channels: u16 = 2;
-        if (at.stsd_raw.len >= 24) {
-            audio_fourcc = at.stsd_raw[20..24].*;
-            if (at.stsd_raw.len >= 34) {
-                audio_channels = std.mem.readInt(u16, at.stsd_raw[32..34], .big);
-            }
-        }
-        if (!std.mem.eql(u8, &audio_fourcc, "mp4a") or audio_channels > 2) {
-            if (!transcoder_mod.StreamAudioTranscoder.isNativeSupportedCodec(&audio_fourcc)) {
+        const audio_params = parseStsdAudioParams(at.stsd_raw, at.timescale);
+        if (!std.mem.eql(u8, &audio_params.fourcc, "mp4a") or audio_params.channels > 2) {
+            if (!transcoder_mod.StreamAudioTranscoder.isNativeSupportedCodec(&audio_params.fourcc)) {
                 return false;
             }
         }
@@ -107,17 +128,11 @@ pub fn streamMp4WithMedia(
 
     // 1. Check if audio transcoding is required
     var needs_audio_transcode = false;
-    var audio_fourcc: [4]u8 = "mp4a".*;
-    var audio_channels: u16 = 2;
+    var audio_params = StsdAudioParams{};
 
     if (selected_audio_track) |at| {
-        if (at.stsd_raw.len >= 24) {
-            audio_fourcc = at.stsd_raw[20..24].*;
-            if (at.stsd_raw.len >= 34) {
-                audio_channels = std.mem.readInt(u16, at.stsd_raw[32..34], .big);
-            }
-        }
-        if (!std.mem.eql(u8, &audio_fourcc, "mp4a") or audio_channels > 2) {
+        audio_params = parseStsdAudioParams(at.stsd_raw, at.timescale);
+        if (!std.mem.eql(u8, &audio_params.fourcc, "mp4a") or audio_params.channels > 2) {
             needs_audio_transcode = true;
         }
     }
@@ -133,19 +148,19 @@ pub fn streamMp4WithMedia(
     if (selected_audio_track) |at| {
         if (needs_audio_transcode) {
             var audio_desc_buf: [128]u8 = undefined;
-            const audio_desc = (if (std.mem.eql(u8, &audio_fourcc, "ac-3"))
-                std.fmt.bufPrint(&audio_desc_buf, "Pure Zig AC-3 ({d}ch) -> Pure Zig AAC-LC", .{audio_channels})
-            else if (std.mem.eql(u8, &audio_fourcc, "ec-3"))
-                std.fmt.bufPrint(&audio_desc_buf, "Pure Zig E-AC-3 ({d}ch) -> Pure Zig AAC-LC", .{audio_channels})
+            const audio_desc = (if (std.mem.eql(u8, &audio_params.fourcc, "ac-3"))
+                std.fmt.bufPrint(&audio_desc_buf, "Pure Zig AC-3 ({d}ch) -> Pure Zig AAC-LC", .{audio_params.channels})
+            else if (std.mem.eql(u8, &audio_params.fourcc, "ec-3"))
+                std.fmt.bufPrint(&audio_desc_buf, "Pure Zig E-AC-3 ({d}ch) -> Pure Zig AAC-LC", .{audio_params.channels})
             else
-                std.fmt.bufPrint(&audio_desc_buf, "Native Audio Transcode ({s}, {d}ch)", .{ &audio_fourcc, audio_channels })) catch "Native Audio Transcode";
+                std.fmt.bufPrint(&audio_desc_buf, "Native Audio Transcode ({s}, {d}ch)", .{ &audio_params.fourcc, audio_params.channels })) catch "Native Audio Transcode";
             streamer.logStreamStatus(file_path, audio_idx_requested, "Native MP4 Slicer", "Zero-copy passthrough", audio_desc);
 
             audio_transcoder = try transcoder_mod.StreamAudioTranscoder.initFromCodec(
-                &audio_fourcc,
+                &audio_params.fourcc,
                 null,
-                audio_channels,
-                at.timescale,
+                audio_params.channels,
+                audio_params.sample_rate,
                 true,
             );
             synthetic_aac_stsd = try isobmff.buildAacStsd(allocator, &[_]u8{ 0x11, 0x90 }, 2, 48000);
@@ -267,13 +282,13 @@ pub fn streamMp4WithMedia(
             &.{};
 
         // If audio transcoding, keep audio locked to video presentation timeline on macro-drift
-        if (needs_audio_transcode and audio_transcoder != null) {
-            const current_v_dts = video_track.samples[current_v_idx].dts - seek_base_video_dts;
-            const a_timescale: u64 = if (mux_audio_track_opt) |at| at.timescale else 48000;
+        if (needs_audio_transcode and audio_transcoder != null and video_track.timescale > 0) {
+            const current_v_dts = video_track.samples[current_v_idx].dts -| seek_base_video_dts;
+            const a_timescale: u64 = if (mux_audio_track_opt) |at| (if (at.timescale > 0) at.timescale else 48000) else 48000;
             const expected_audio_samples = (current_v_dts * a_timescale) / video_track.timescale;
             const DRIFT_THRESHOLD_SAMPLES: u64 = 48000; // 1000ms
             if (expected_audio_samples > running_transcoded_audio_samples + DRIFT_THRESHOLD_SAMPLES) {
-                const gap_samples = expected_audio_samples - running_transcoded_audio_samples;
+                const gap_samples = @min(expected_audio_samples - running_transcoded_audio_samples, a_timescale * 10);
                 try audio_transcoder.?.encodeSilenceSamples(allocator, @intCast(gap_samples), &transcoded_audio_frames);
             } else if (running_transcoded_audio_samples > expected_audio_samples + DRIFT_THRESHOLD_SAMPLES) {
                 audio_transcoder.?.dropSamples(1024);
@@ -281,6 +296,7 @@ pub fn streamMp4WithMedia(
         }
         if (needs_audio_transcode and a_slice.len > 0) {
             for (a_slice) |s| {
+                if (s.size == 0 or s.size > 4 * 1024 * 1024) continue;
                 file_reader.seekTo(s.offset) catch {
                     http_ctx.has_error = true;
                     break;
@@ -293,6 +309,10 @@ pub fn streamMp4WithMedia(
                 };
                 try audio_transcoder.?.transcodePacket(allocator, raw_audio_buf.items, &transcoded_audio_frames);
             }
+        }
+        // Flush remaining FIFO and encoder lookahead samples on the final fragment (MED-20)
+        if (needs_audio_transcode and audio_transcoder != null and v_end >= video_track.samples.len) {
+            try audio_transcoder.?.flush(allocator, &transcoded_audio_frames);
         }
 
         var dynamic_a_samples = std.ArrayList(isobmff.MediaSample).empty;

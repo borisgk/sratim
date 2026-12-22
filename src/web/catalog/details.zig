@@ -2,6 +2,7 @@ const std = @import("std");
 const db_mod = @import("../../db/db.zig");
 const metadata_mod = @import("../../db/metadata.zig");
 const logging_mod = @import("../../db/logging.zig");
+const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
 
 const global_css: []const u8 = @embedFile("../style.css");
@@ -46,13 +47,13 @@ pub fn generateDetailsHtml(
         if (m.release_date) |rd| release_date = rd;
         if (m.poster_path) |pp| {
             try poster_style_buf.appendSlice(allocator, "background-image: url('/images/posters/original");
-            try poster_style_buf.appendSlice(allocator, pp);
+            try utils.escapeHtml(&poster_style_buf, allocator, pp);
             try poster_style_buf.appendSlice(allocator, "');");
         }
         if (m.backdrop_path) |bp| {
             backdrop_style_buf.clearRetainingCapacity();
             try backdrop_style_buf.appendSlice(allocator, "background-image: url('/images/backdrops/original");
-            try backdrop_style_buf.appendSlice(allocator, bp);
+            try utils.escapeHtml(&backdrop_style_buf, allocator, bp);
             try backdrop_style_buf.appendSlice(allocator, "');");
         }
     }
@@ -154,6 +155,11 @@ pub fn generateDetailsHtml(
             try utils.escapeHtml(&escaped_char, allocator, char_str);
 
             if (profile_path) |p| {
+                const safe_p_html = try utils.escapeHtmlAlloc(allocator, p);
+                defer allocator.free(safe_p_html);
+                const safe_p_js = try utils.escapeJsAttrAlloc(allocator, p);
+                defer allocator.free(safe_p_js);
+
                 const card_html = try std.fmt.allocPrint(allocator,
                     \\        <a href="/person?id={d}" class="cast-card">
                     \\            <div class="cast-avatar-wrapper">
@@ -168,7 +174,7 @@ pub fn generateDetailsHtml(
                     \\            <div class="cast-name">{s}</div>
                     \\            <div class="cast-character">{s}</div>
                     \\        </a>
-                , .{ c.person_id, p, escaped_cast_name.items, p, p, escaped_cast_name.items, escaped_char.items });
+                , .{ c.person_id, safe_p_html, escaped_cast_name.items, safe_p_js, safe_p_js, escaped_cast_name.items, escaped_char.items });
                 defer allocator.free(card_html);
                 try cast_section_buf.appendSlice(allocator, card_html);
             } else {
@@ -205,42 +211,20 @@ pub fn generateDetailsHtml(
     defer escaped_overview.deinit(allocator);
     try utils.escapeHtml(&escaped_overview, allocator, overview);
 
-    var html = std.ArrayList(u8).empty;
-    defer html.deinit(allocator);
-    try html.appendSlice(allocator, template);
+    const escaped_release_date = try utils.escapeHtmlAlloc(allocator, release_date);
+    defer allocator.free(escaped_release_date);
 
-    // Replace placeholders
-    const replacements = &[_][2][]const u8{
-        .{ "__INLINE_CSS__", global_css },
-        .{ "__TITLE__", escaped_title.items },
-        .{ "__OVERVIEW__", escaped_overview.items },
-        .{ "__RELEASE_DATE__", release_date },
-        .{ "__DIRECTORS_HTML__", directors_buf.items },
-        .{ "__CAST_SECTION_HTML__", cast_section_buf.items },
-        .{ "__POSTER_STYLE__", poster_style_buf.items },
-        .{ "__BACKDROP_STYLE__", backdrop_style_buf.items },
-        .{ "__PLAY_URL__", play_url.items },
-        .{ "__RESUME_BTN__", resume_btn_buf.items },
-        .{ "__LIB_ID__", lib_id_str },
-    };
-
-    var current_html = html.items;
-    for (replacements) |rep| {
-        const placeholder = rep[0];
-        const value = rep[1];
-        if (std.mem.indexOf(u8, current_html, placeholder)) |_| {
-            const replaced = try std.mem.replaceOwned(u8, allocator, current_html, placeholder, value);
-            // If it's not the first pass, free the old one
-            if (current_html.ptr != html.items.ptr) {
-                allocator.free(current_html);
-            }
-            current_html = replaced;
-        }
-    }
-
-    if (current_html.ptr == html.items.ptr) {
-        return html.toOwnedSlice(allocator);
-    } else {
-        return current_html;
-    }
+    return try template_engine.render(allocator, template, .{
+        .INLINE_CSS = global_css,
+        .TITLE = escaped_title.items,
+        .OVERVIEW = escaped_overview.items,
+        .RELEASE_DATE = escaped_release_date,
+        .DIRECTORS_HTML = directors_buf.items,
+        .CAST_SECTION_HTML = cast_section_buf.items,
+        .POSTER_STYLE = poster_style_buf.items,
+        .BACKDROP_STYLE = backdrop_style_buf.items,
+        .PLAY_URL = play_url.items,
+        .RESUME_BTN = resume_btn_buf.items,
+        .LIB_ID = lib_id_str,
+    });
 }

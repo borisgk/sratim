@@ -53,11 +53,16 @@ pub fn serveUnmatchedPage(
             // Actions column
             try rows_buf.appendSlice(allocator, "  <td style=\"text-align: right;\">\n    <div class=\"user-actions\">\n");
 
+            const safe_js_type = try utils.escapeJsAttrAlloc(allocator, item.item_type);
+            defer allocator.free(safe_js_type);
+            const safe_js_title = try utils.escapeJsAttrAlloc(allocator, item.title);
+            defer allocator.free(safe_js_title);
+
             // Auto Link button
             const auto_btn = try std.fmt.allocPrint(allocator,
                 \\      <button type="button" class="action-btn toggle-btn" onclick="triggerAutoLink({d}, '{s}', this)">Auto Link</button>
                 \\
-            , .{ item.id, item.item_type });
+            , .{ item.id, safe_js_type });
             defer allocator.free(auto_btn);
             try rows_buf.appendSlice(allocator, auto_btn);
 
@@ -65,7 +70,7 @@ pub fn serveUnmatchedPage(
             const search_btn = try std.fmt.allocPrint(allocator,
                 \\      <button type="button" class="action-btn reset-btn" onclick="openSearchModal({d}, '{s}', '{s}')">Search TMDB</button>
                 \\
-            , .{ item.id, item.item_type, item.title });
+            , .{ item.id, safe_js_type, safe_js_title });
             defer allocator.free(search_btn);
             try rows_buf.appendSlice(allocator, search_btn);
 
@@ -73,7 +78,7 @@ pub fn serveUnmatchedPage(
             const manual_btn = try std.fmt.allocPrint(allocator,
                 \\      <button type="button" class="action-btn" onclick="openManualModal({d}, '{s}', '{s}')">TMDB ID</button>
                 \\
-            , .{ item.id, item.item_type, item.title });
+            , .{ item.id, safe_js_type, safe_js_title });
             defer allocator.free(manual_btn);
             try rows_buf.appendSlice(allocator, manual_btn);
 

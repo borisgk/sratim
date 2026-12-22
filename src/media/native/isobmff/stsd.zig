@@ -76,6 +76,16 @@ fn buildVisualStsd(
     return stsd_box;
 }
 
+fn appendEsdsLength(list: *std.ArrayList(u8), allocator: std.mem.Allocator, len: usize) !void {
+    // 4-byte ISO/IEC 14496-1 expandable size encoding supports arbitrary lengths up to 256 MB (MED-21)
+    try list.appendSlice(allocator, &[_]u8{
+        @intCast(0x80 | ((len >> 21) & 0x7F)),
+        @intCast(0x80 | ((len >> 14) & 0x7F)),
+        @intCast(0x80 | ((len >> 7) & 0x7F)),
+        @intCast(len & 0x7F),
+    });
+}
+
 /// Builds standard ISOBMFF stsd box containing mp4a and esds records from AAC AudioSpecificConfig.
 pub fn buildAacStsd(
     allocator: std.mem.Allocator,
@@ -83,11 +93,11 @@ pub fn buildAacStsd(
     channels: u16,
     sample_rate: u32,
 ) ![]u8 {
-    // 1. Build ESDS box
-    const asc_len: u8 = @intCast(audio_specific_config.len);
-    const tag4_payload_len: u8 = 13 + 2 + asc_len; // 15 + asc_len
-    const tag3_payload_len: u8 = 3 + (2 + tag4_payload_len) + 3; // 23 + asc_len
-    const esds_payload_len: u32 = 4 + 2 + tag3_payload_len; // 29 + asc_len
+    // 1. Build ESDS box using 4-byte expandable descriptor lengths so asc.len >= 105 never overflows u8 (MED-21)
+    const asc_len = audio_specific_config.len;
+    const tag4_payload_len = 13 + 1 + 4 + asc_len;
+    const tag3_payload_len = 3 + (1 + 4 + tag4_payload_len) + (1 + 4 + 1);
+    const esds_payload_len: u32 = @intCast(4 + 1 + 4 + tag3_payload_len);
     const esds_size: u32 = 8 + esds_payload_len;
 
     var esds_buf = std.ArrayList(u8).empty;
@@ -102,11 +112,14 @@ pub fn buildAacStsd(
     try esds_buf.appendSlice(allocator, &version_flags);
 
     // Tag 0x03 (ES_DescrTag)
-    try esds_buf.appendSlice(allocator, &[_]u8{ 0x03, tag3_payload_len, 0x00, 0x01, 0x00 });
+    try esds_buf.append(allocator, 0x03);
+    try appendEsdsLength(&esds_buf, allocator, tag3_payload_len);
+    try esds_buf.appendSlice(allocator, &[_]u8{ 0x00, 0x01, 0x00 });
 
     // Tag 0x04 (DecoderConfigDescrTag)
+    try esds_buf.append(allocator, 0x04);
+    try appendEsdsLength(&esds_buf, allocator, tag4_payload_len);
     try esds_buf.appendSlice(allocator, &[_]u8{
-        0x04, tag4_payload_len,
         0x40, // objectTypeIndication = Audio ISO/IEC 14496-3
         0x15, // streamType = AudioStream
         0x00, 0x18, 0x00, // bufferSizeDB = 6144
@@ -115,11 +128,14 @@ pub fn buildAacStsd(
     });
 
     // Tag 0x05 (DecSpecificInfoTag)
-    try esds_buf.appendSlice(allocator, &[_]u8{ 0x05, asc_len });
+    try esds_buf.append(allocator, 0x05);
+    try appendEsdsLength(&esds_buf, allocator, asc_len);
     try esds_buf.appendSlice(allocator, audio_specific_config);
 
     // Tag 0x06 (SLConfigDescrTag)
-    try esds_buf.appendSlice(allocator, &[_]u8{ 0x06, 0x01, 0x02 });
+    try esds_buf.append(allocator, 0x06);
+    try appendEsdsLength(&esds_buf, allocator, 1);
+    try esds_buf.append(allocator, 0x02);
 
     // 2. Build mp4a AudioSampleEntry (36 bytes header + esds box)
     const mp4a_size: u32 = @intCast(36 + esds_buf.items.len);
@@ -132,7 +148,9 @@ pub fn buildAacStsd(
     std.mem.writeInt(u16, mp4a_hdr[14..16], 1, .big); // data_reference_index = 1
     std.mem.writeInt(u16, mp4a_hdr[24..26], channels, .big);
     std.mem.writeInt(u16, mp4a_hdr[26..28], 16, .big); // 16-bit
-    std.mem.writeInt(u32, mp4a_hdr[32..36], sample_rate << 16, .big); // 16.16 sample rate
+    // Clamp sample_rate to u16 max before 16.16 fixed-point shift to prevent wrap on >= 65536 Hz (MED-21)
+    const clamped_sr: u32 = @min(sample_rate, 65535);
+    std.mem.writeInt(u32, mp4a_hdr[32..36], clamped_sr << 16, .big); // 16.16 sample rate
 
     try mp4a_buf.appendSlice(allocator, &mp4a_hdr);
     try mp4a_buf.appendSlice(allocator, esds_buf.items);

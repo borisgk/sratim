@@ -25,9 +25,11 @@ const utils = @import("utils.zig");
 pub fn handleConnection(stream: std.Io.net.Stream, io: std.Io, config: *const config_mod.Config, database: *db_mod.Database) void {
     defer stream.socket.close(io);
 
-    // Enable TCP Keep-Alive to prevent NAT routers and reverse proxies (e.g. Caddy) from dropping idle connections
+    // Enable TCP Keep-Alive and idle receive timeout to prevent NAT/proxy drops and stalled keep-alive threads
     if (@import("builtin").os.tag != .windows) {
         std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.KEEPALIVE, &std.mem.toBytes(@as(c_int, 1))) catch {};
+        const rcv_timeout = std.posix.timeval{ .sec = 60, .usec = 0 };
+        std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, &std.mem.toBytes(rcv_timeout)) catch {};
     }
 
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);

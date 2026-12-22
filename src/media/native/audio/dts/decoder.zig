@@ -32,19 +32,24 @@ pub const DtsDecoder = struct {
     lfe_dsp: LfeDsp,
     subband_state: SubbandDecoderState,
     channel_pcm: [7][MAX_PCM_SAMPLES]f32,
-    staged_buf: [16384]u8,
+    staged_buf: [20480]u8,
     last_header: ?FrameHeader = null,
 
     pub fn init() DtsDecoder {
         var dec: DtsDecoder = undefined;
-        for (0..MAX_CHANNELS) |ch| {
-            dec.subband_dsp[ch] = SubbandDsp.init();
-        }
-        dec.lfe_dsp = LfeDsp.init();
-        dec.subband_state = SubbandDecoderState.init();
-        @memset(std.mem.asBytes(&dec.channel_pcm), 0);
-        dec.last_header = null;
+        dec.initInPlace();
         return dec;
+    }
+
+    pub fn initInPlace(self: *DtsDecoder) void {
+        self.allocator = undefined;
+        for (0..MAX_CHANNELS) |ch| {
+            self.subband_dsp[ch] = SubbandDsp.init();
+        }
+        self.lfe_dsp = LfeDsp.init();
+        self.subband_state = SubbandDecoderState.init();
+        @memset(std.mem.asBytes(&self.channel_pcm), 0);
+        self.last_header = null;
     }
 
     pub fn reset(self: *DtsDecoder) void {
@@ -223,10 +228,10 @@ pub const DtsDecoder = struct {
             }
         }
 
-        // LFE synthesis
+        // LFE synthesis (ETSI TS 102 114: lfe_present == 1 -> 128x interpolation, lfe_present == 2 -> 64x interpolation)
         const has_lfe = (hdr.lfe_present != 0);
         if (has_lfe) {
-            const dec_select = (hdr.lfe_present == 2);
+            const dec_select = (hdr.lfe_present == 1);
             self.lfe_dsp.interpolateLfe(
                 &self.subband_state.lfe_samples,
                 npcmblocks,

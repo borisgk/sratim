@@ -113,8 +113,10 @@ pub fn handleGetLibraryItems(
 
             const escaped_title = try utils.escapeJsonAlloc(allocator, title);
             defer allocator.free(escaped_title);
+            const escaped_poster = try utils.escapeJsonAlloc(allocator, poster_path);
+            defer allocator.free(escaped_poster);
 
-            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"show\"}}", .{ show_id, escaped_title, poster_path, tmdb_id_str });
+            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"show\"}}", .{ show_id, escaped_title, escaped_poster, tmdb_id_str });
             defer allocator.free(item_json);
             try json.appendSlice(allocator, item_json);
         }
@@ -140,8 +142,10 @@ pub fn handleGetLibraryItems(
 
             const escaped_title = try utils.escapeJsonAlloc(allocator, display_title);
             defer allocator.free(escaped_title);
+            const escaped_poster = try utils.escapeJsonAlloc(allocator, poster_path);
+            defer allocator.free(escaped_poster);
 
-            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"movie\"}}", .{ movie_id, escaped_title, poster_path, tmdb_id_str });
+            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"movie\"}}", .{ movie_id, escaped_title, escaped_poster, tmdb_id_str });
             defer allocator.free(item_json);
             try json.appendSlice(allocator, item_json);
         }

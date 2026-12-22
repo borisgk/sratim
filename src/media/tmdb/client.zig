@@ -25,12 +25,21 @@ pub fn createClient(allocator: std.mem.Allocator, proxy_url: ?[]const u8) !httpx
                 .http => if (std.mem.eql(u8, uri.scheme, "https")) @as(u16, 443) else @as(u16, 80),
             };
 
+            const username: ?[]const u8 = if (uri.user) |u| switch (u) {
+                .raw => |r| if (r.len > 0) r else null,
+                .percent_encoded => |p| if (p.len > 0) p else null,
+            } else null;
+            const password: ?[]const u8 = if (uri.password) |pw| switch (pw) {
+                .raw => |r| if (r.len > 0) r else null,
+                .percent_encoded => |p| if (p.len > 0) p else null,
+            } else null;
+
             config = config.withProxy(.{
                 .kind = kind,
                 .host = host_bytes,
                 .port = port,
-                .username = null,
-                .password = null,
+                .username = username,
+                .password = password,
             });
         }
     }

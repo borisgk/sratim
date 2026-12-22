@@ -230,15 +230,23 @@
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18" style="color: #a78bfa;">
                                 <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                             </svg>
-                            <span>${name}</span>
                         `;
+                        const label = document.createElement('span');
+                        label.textContent = name;
+                        btn.appendChild(label);
                         const nextPath = currentFsPath + (currentFsPath.endsWith('/') ? '' : '/') + name;
                         btn.onclick = () => loadDirectory(nextPath);
                         fsDirList.appendChild(btn);
                     });
                 }
             } catch (err) {
-                fsDirList.innerHTML = `<div style="padding: 20px; text-align: center; color: #fca5a5;">Error loading directory: ${err.message}</div>`;
+                fsDirList.innerHTML = '';
+                const errDiv = document.createElement('div');
+                errDiv.style.padding = '20px';
+                errDiv.style.textAlign = 'center';
+                errDiv.style.color = '#fca5a5';
+                errDiv.textContent = `Error loading directory: ${err.message}`;
+                fsDirList.appendChild(errDiv);
             }
         }
     </script>

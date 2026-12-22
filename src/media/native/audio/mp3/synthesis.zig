@@ -95,11 +95,15 @@ pub fn intensityStereo(
         max_band[2] = m;
     }
 
-    for (0..max_blocks) |i| {
-        const default_pos: u8 = if (header.hdr_test_mpeg1(hdr)) 3 else 0;
-        const itop = n_sfb - max_blocks + i;
-        const prev = itop - max_blocks;
-        ist_pos[itop] = if (max_band[i] >= @as(i32, @intCast(prev))) default_pos else ist_pos[prev];
+    if (n_sfb >= max_blocks * 2) {
+        for (0..max_blocks) |i| {
+            const default_pos: u8 = if (header.hdr_test_mpeg1(hdr)) 3 else 0;
+            const itop = n_sfb - max_blocks + i;
+            const prev = itop - max_blocks;
+            if (itop < ist_pos.len) {
+                ist_pos[itop] = if (max_band[i] >= @as(i32, @intCast(prev))) default_pos else ist_pos[prev];
+            }
+        }
     }
     stereoProcess(left, right, ist_pos, gr.sfbtab, hdr, &max_band, @intCast(gr1_compress & 1));
 }
@@ -111,6 +115,7 @@ pub fn reorder(grbuf: []f32, scratch: []f32, sfbtab: []const u8) void {
     while (sfb_idx < sfbtab.len) {
         const len: usize = sfbtab[sfb_idx];
         if (len == 0) break;
+        if (src_idx + 3 * len > grbuf.len or dst_idx + 3 * len > scratch.len) break;
         sfb_idx += 3;
         for (0..len) |i| {
             scratch[dst_idx + 0] = grbuf[src_idx + i + 0 * len];

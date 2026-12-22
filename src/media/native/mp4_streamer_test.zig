@@ -1,6 +1,7 @@
 const std = @import("std");
 const isobmff = @import("isobmff.zig");
 const fmp4_muxer = @import("fmp4_muxer.zig");
+const mp4_streamer = @import("mp4_streamer.zig");
 
 test "parseMp4Media and fMP4 init segment on test_subs.mp4" {
     const allocator = std.testing.allocator;
@@ -33,4 +34,15 @@ test "parseMp4Media and fMP4 init segment on test_subs.mp4" {
     try std.testing.expect(std.mem.startsWith(u8, init_seg[4..8], "ftyp"));
     try std.testing.expect(std.mem.indexOf(u8, init_seg, "moov") != null);
     try std.testing.expect(std.mem.indexOf(u8, init_seg, "mvex") != null);
+}
+
+test "MED-03: parseStsdAudioParams reads channelcount at [40..42] and samplerate at [48..52]" {
+    const allocator = std.testing.allocator;
+    const stsd_6ch = try isobmff.buildAacStsd(allocator, &[_]u8{ 0x11, 0xB0 }, 6, 48000);
+    defer allocator.free(stsd_6ch);
+
+    const params = mp4_streamer.parseStsdAudioParams(stsd_6ch, 44100);
+    try std.testing.expectEqualStrings("mp4a", &params.fourcc);
+    try std.testing.expectEqual(@as(u16, 6), params.channels);
+    try std.testing.expectEqual(@as(u32, 48000), params.sample_rate);
 }

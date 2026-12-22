@@ -11,6 +11,7 @@ const Mp4SubtitleTrack = types.Mp4SubtitleTrack;
 const Mp4MediaTrack = types.Mp4MediaTrack;
 
 const readBoxHeader = reader.readBoxHeader;
+const readChildBoxHeader = reader.readChildBoxHeader;
 const skipBytes = reader.skipBytes;
 const isFourCC = reader.isFourCC;
 const isSubtitleHandler = reader.isSubtitleHandler;
@@ -45,8 +46,7 @@ pub fn parseSubtitleTrackBox(
     defer stco_list.deinit(allocator);
 
     while (trak_rem >= 8) {
-        const child = (try readBoxHeader(r, 0)) orelse break;
-        trak_rem -= child.header_size;
+        const child = (try readChildBoxHeader(r, 0, &trak_rem)) orelse break;
         const child_data_size = @min(child.dataSize(), trak_rem);
 
         if (isFourCC(child.type, "tkhd")) {
@@ -67,8 +67,7 @@ pub fn parseSubtitleTrackBox(
         } else if (isFourCC(child.type, "mdia")) {
             var mdia_rem = child_data_size;
             while (mdia_rem >= 8) {
-                const mdia_child = (try readBoxHeader(r, 0)) orelse break;
-                mdia_rem -= mdia_child.header_size;
+                const mdia_child = (try readChildBoxHeader(r, 0, &mdia_rem)) orelse break;
                 const m_data_size = @min(mdia_child.dataSize(), mdia_rem);
 
                 if (isFourCC(mdia_child.type, "mdhd")) {
@@ -98,15 +97,13 @@ pub fn parseSubtitleTrackBox(
                 } else if (isFourCC(mdia_child.type, "minf")) {
                     var minf_rem = m_data_size;
                     while (minf_rem >= 8) {
-                        const minf_child = (try readBoxHeader(r, 0)) orelse break;
-                        minf_rem -= minf_child.header_size;
+                        const minf_child = (try readChildBoxHeader(r, 0, &minf_rem)) orelse break;
                         const minf_data_size = @min(minf_child.dataSize(), minf_rem);
 
                         if (isFourCC(minf_child.type, "stbl")) {
                             var stbl_rem = minf_data_size;
                             while (stbl_rem >= 8) {
-                                const stbl_child = (try readBoxHeader(r, 0)) orelse break;
-                                stbl_rem -= stbl_child.header_size;
+                                const stbl_child = (try readChildBoxHeader(r, 0, &stbl_rem)) orelse break;
                                 const stbl_data_size = @min(stbl_child.dataSize(), stbl_rem);
 
                                 if (isFourCC(stbl_child.type, "stsd")) {
@@ -337,8 +334,7 @@ fn parseGenericTrackBoxImpl(
     defer stco_list.deinit(allocator);
 
     while (trak_rem >= 8) {
-        const child = (try readBoxHeader(r, 0)) orelse break;
-        trak_rem -= child.header_size;
+        const child = (try readChildBoxHeader(r, 0, &trak_rem)) orelse break;
         const child_data_size = @min(child.dataSize(), trak_rem);
 
         if (isFourCC(child.type, "tkhd")) {
@@ -364,8 +360,7 @@ fn parseGenericTrackBoxImpl(
         } else if (isFourCC(child.type, "mdia")) {
             var mdia_rem = child_data_size;
             while (mdia_rem >= 8) {
-                const mdia_child = (try readBoxHeader(r, 0)) orelse break;
-                mdia_rem -= mdia_child.header_size;
+                const mdia_child = (try readChildBoxHeader(r, 0, &mdia_rem)) orelse break;
                 const m_data_size = @min(mdia_child.dataSize(), mdia_rem);
 
                 if (isFourCC(mdia_child.type, "mdhd")) {
@@ -379,11 +374,17 @@ fn parseGenericTrackBoxImpl(
                             duration = std.mem.readInt(u32, mdhd_buf[16..20], .big);
                             if (to_read >= 22) {
                                 const lang_packed = std.mem.readInt(u16, mdhd_buf[20..22], .big);
-                                if (lang_packed > 0) {
-                                    language[0] = @as(u8, @intCast(((lang_packed >> 10) & 0x1F) + 0x60));
-                                    language[1] = @as(u8, @intCast(((lang_packed >> 5) & 0x1F) + 0x60));
-                                    language[2] = @as(u8, @intCast((lang_packed & 0x1F) + 0x60));
-                                    language[3] = 0;
+                                // ISO-639-2 packed codes have >= 0x0400 and three 5-bit letters 1..26; skip QuickTime Mac codes (MED-22)
+                                if (lang_packed >= 0x0400) {
+                                    const c0 = (lang_packed >> 10) & 0x1F;
+                                    const c1 = (lang_packed >> 5) & 0x1F;
+                                    const c2 = lang_packed & 0x1F;
+                                    if (c0 >= 1 and c0 <= 26 and c1 >= 1 and c1 <= 26 and c2 >= 1 and c2 <= 26) {
+                                        language[0] = @intCast(c0 + 0x60);
+                                        language[1] = @intCast(c1 + 0x60);
+                                        language[2] = @intCast(c2 + 0x60);
+                                        language[3] = 0;
+                                    }
                                 }
                             }
                         } else if (version == 1 and to_read >= 28) {
@@ -391,11 +392,16 @@ fn parseGenericTrackBoxImpl(
                             duration = std.mem.readInt(u64, mdhd_buf[24..32], .big);
                             if (to_read >= 34) {
                                 const lang_packed = std.mem.readInt(u16, mdhd_buf[32..34], .big);
-                                if (lang_packed > 0) {
-                                    language[0] = @as(u8, @intCast(((lang_packed >> 10) & 0x1F) + 0x60));
-                                    language[1] = @as(u8, @intCast(((lang_packed >> 5) & 0x1F) + 0x60));
-                                    language[2] = @as(u8, @intCast((lang_packed & 0x1F) + 0x60));
-                                    language[3] = 0;
+                                if (lang_packed >= 0x0400) {
+                                    const c0 = (lang_packed >> 10) & 0x1F;
+                                    const c1 = (lang_packed >> 5) & 0x1F;
+                                    const c2 = lang_packed & 0x1F;
+                                    if (c0 >= 1 and c0 <= 26 and c1 >= 1 and c1 <= 26 and c2 >= 1 and c2 <= 26) {
+                                        language[0] = @intCast(c0 + 0x60);
+                                        language[1] = @intCast(c1 + 0x60);
+                                        language[2] = @intCast(c2 + 0x60);
+                                        language[3] = 0;
+                                    }
                                 }
                             }
                         }
@@ -415,22 +421,20 @@ fn parseGenericTrackBoxImpl(
                 } else if (isFourCC(mdia_child.type, "minf")) {
                     var minf_rem = m_data_size;
                     while (minf_rem >= 8) {
-                        const minf_child = (try readBoxHeader(r, 0)) orelse break;
-                        minf_rem -= minf_child.header_size;
+                        const minf_child = (try readChildBoxHeader(r, 0, &minf_rem)) orelse break;
                         const minf_data_size = @min(minf_child.dataSize(), minf_rem);
 
                         if (isFourCC(minf_child.type, "stbl")) {
                             var stbl_rem = minf_data_size;
                             while (stbl_rem >= 8) {
-                                const stbl_child = (try readBoxHeader(r, 0)) orelse break;
-                                stbl_rem -= stbl_child.header_size;
+                                const stbl_child = (try readChildBoxHeader(r, 0, &stbl_rem)) orelse break;
                                 const stbl_data_size = @min(stbl_child.dataSize(), stbl_rem);
 
                                 if (isFourCC(stbl_child.type, "stsd")) {
-                                    // Save full raw stsd box including its 8-byte box header
+                                    // Save full raw stsd box including its 8-byte box header (MED-22: always 8 + data_size)
                                     stsd_raw.clearRetainingCapacity();
                                     var hdr: [8]u8 = undefined;
-                                    std.mem.writeInt(u32, hdr[0..4], @intCast(stbl_child.header_size + stbl_data_size), .big);
+                                    std.mem.writeInt(u32, hdr[0..4], @intCast(8 + stbl_data_size), .big);
                                     @memcpy(hdr[4..8], "stsd");
                                     try stsd_raw.appendSlice(allocator, &hdr);
 
@@ -626,11 +630,13 @@ fn parseGenericTrackBoxImpl(
         )
     else
         &.{};
+    errdefer allocator.free(samples_res);
 
     const sync_indices: []u32 = if (parse_sample_tables)
         try stss_list.toOwnedSlice(allocator)
     else
         &.{};
+    errdefer allocator.free(sync_indices);
 
     return Mp4MediaTrack{
         .track_id = track_id,

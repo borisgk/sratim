@@ -20,8 +20,7 @@ pub fn parseCuesWithOffset(
     var best_cluster_offset: u64 = 0;
 
     while (cues_rem > 0) {
-        const sub = (try ebml.readElementHeader(r)) orelse break;
-        cues_rem -= sub.header_size;
+        const sub = (try ebml.readChildElementHeader(r, &cues_rem)) orelse break;
         if (sub.size != ebml.UNKNOWN_SIZE and sub.size > cues_rem) break;
 
         if (sub.id == ebml.ID_CUE_POINT) {
@@ -31,41 +30,45 @@ pub fn parseCuesWithOffset(
             var cue_track_match: bool = (video_track_num == null);
 
             while (cp_rem > 0) {
-                const cp_child = (try ebml.readElementHeader(r)) orelse break;
-                cp_rem -= cp_child.header_size;
+                const cp_child = (try ebml.readChildElementHeader(r, &cp_rem)) orelse break;
                 if (cp_child.size != ebml.UNKNOWN_SIZE and cp_child.size > cp_rem) break;
 
                 if (cp_child.id == ebml.ID_CUE_TIME) {
                     cue_time_raw = try ebml.readUint(r, cp_child.size);
                 } else if (cp_child.id == ebml.ID_CUE_TRACK_POSITIONS) {
                     var ctp_rem = cp_child.size;
+                    var ctp_track: ?u64 = null;
+                    var ctp_cluster_pos: ?u64 = null;
                     while (ctp_rem > 0) {
-                        const ctp_child = (try ebml.readElementHeader(r)) orelse break;
-                        ctp_rem -= ctp_child.header_size;
+                        const ctp_child = (try ebml.readChildElementHeader(r, &ctp_rem)) orelse break;
                         if (ctp_child.size != ebml.UNKNOWN_SIZE and ctp_child.size > ctp_rem) break;
 
                         if (ctp_child.id == ebml.ID_CUE_TRACK) {
-                            const track_num = try ebml.readUint(r, ctp_child.size);
-                            if (video_track_num != null and track_num == video_track_num.?) {
-                                cue_track_match = true;
-                            }
+                            ctp_track = try ebml.readUint(r, ctp_child.size);
                         } else if (ctp_child.id == ebml.ID_CUE_CLUSTER_POSITION) {
-                            cue_cluster_pos_raw = try ebml.readUint(r, ctp_child.size);
+                            ctp_cluster_pos = try ebml.readUint(r, ctp_child.size);
                         } else {
+                            if (ctp_child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, ctp_child.size);
                         }
-                        if (ctp_child.size != ebml.UNKNOWN_SIZE) ctp_rem -= ctp_child.size;
+                        if (ctp_child.size != ebml.UNKNOWN_SIZE and ctp_rem != ebml.UNKNOWN_SIZE) ctp_rem -= ctp_child.size;
+                    }
+                    // Only record cluster position when this CueTrackPositions matches the video track (MED-12)
+                    if (video_track_num == null or (ctp_track != null and ctp_track.? == video_track_num.?)) {
+                        cue_track_match = true;
+                        if (ctp_cluster_pos) |pos| cue_cluster_pos_raw = pos;
                     }
                 } else {
+                    if (cp_child.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, cp_child.size);
                 }
-                if (cp_child.size != ebml.UNKNOWN_SIZE) cp_rem -= cp_child.size;
+                if (cp_child.size != ebml.UNKNOWN_SIZE and cp_rem != ebml.UNKNOWN_SIZE) cp_rem -= cp_child.size;
             }
 
             if (cue_time_raw) |raw| {
                 if (cue_track_match) {
                     const ts_sec = (@as(f64, @floatFromInt(raw)) * timestamp_scale) / 1_000_000_000.0;
-                    const cluster_abs_offset = if (cue_cluster_pos_raw) |pos| segment_data_pos + pos else 0;
+                    const cluster_abs_offset = if (cue_cluster_pos_raw) |pos| segment_data_pos +| pos else 0;
                     if (ts_sec <= start_time) {
                         best_ts_sec = ts_sec;
                         best_cluster_offset = cluster_abs_offset;
@@ -75,9 +78,10 @@ pub fn parseCuesWithOffset(
                 }
             }
         } else {
+            if (sub.size == ebml.UNKNOWN_SIZE) break;
             try ebml.skipBytes(r, sub.size);
         }
-        if (sub.size != ebml.UNKNOWN_SIZE) cues_rem -= sub.size;
+        if (sub.size != ebml.UNKNOWN_SIZE and cues_rem != ebml.UNKNOWN_SIZE) cues_rem -= sub.size;
     }
 
     return CueSeekResult{ .pts_sec = best_ts_sec, .cluster_offset = best_cluster_offset };
@@ -103,6 +107,7 @@ pub fn findClusterSeekPosition(
     var cur_pos = first_cluster_pos;
     var best_cluster_offset = first_cluster_pos;
     var best_ts_sec: f64 = 0.0;
+    var found_keyframe_cluster = false;
 
     while (cur_pos < file_size) {
         file_reader.seekTo(cur_pos) catch break;
@@ -115,8 +120,7 @@ pub fn findClusterSeekPosition(
         var first_keyframe_pts_sec: ?f64 = null;
 
         while (cluster_rem > 0) {
-            const sub = (ebml.readElementHeader(r) catch break) orelse break;
-            cluster_rem -= sub.header_size;
+            const sub = (ebml.readChildElementHeader(r, &cluster_rem) catch break) orelse break;
             if (sub.size != ebml.UNKNOWN_SIZE and sub.size > cluster_rem) break;
 
             if (sub.id == ebml.ID_CLUSTER_TIMESTAMP) {
@@ -172,14 +176,20 @@ pub fn findClusterSeekPosition(
             const ts_sec = first_keyframe_pts_sec orelse cluster_ts_sec;
 
             if (ts_sec <= start_time) {
-                best_cluster_offset = cur_pos;
-                best_ts_sec = ts_sec;
+                if (first_keyframe_pts_sec != null) {
+                    best_cluster_offset = cur_pos;
+                    best_ts_sec = ts_sec;
+                    found_keyframe_cluster = true;
+                } else if (!found_keyframe_cluster) {
+                    best_cluster_offset = cur_pos;
+                    best_ts_sec = ts_sec;
+                }
             } else {
                 break;
             }
         }
 
-        const next_pos = cur_pos + elem.header_size + elem.size;
+        const next_pos = std.math.add(u64, cur_pos, elem.header_size +| elem.size) catch break;
         if (next_pos <= cur_pos) break;
         cur_pos = next_pos;
     }
@@ -224,8 +234,7 @@ pub fn findCueSeekPosition(io: std.Io, file_path: []const u8, start_time: f64) !
         if (elem.id == ebml.ID_SEEK_HEAD) {
             var seek_head_rem = elem.size;
             while (seek_head_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                seek_head_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &seek_head_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > seek_head_rem) break;
 
                 if (sub.id == ebml.ID_SEEK) {
@@ -234,48 +243,48 @@ pub fn findCueSeekPosition(io: std.Io, file_path: []const u8, start_time: f64) !
                     var seek_pos: ?u64 = null;
 
                     while (seek_rem > 0) {
-                        const child = (try ebml.readElementHeader(r)) orelse break;
-                        seek_rem -= child.header_size;
+                        const child = (try ebml.readChildElementHeader(r, &seek_rem)) orelse break;
                         if (child.size != ebml.UNKNOWN_SIZE and child.size > seek_rem) break;
 
                         if (child.id == ebml.ID_SEEK_ID) {
-                            seek_id = @intCast(try ebml.readUint(r, child.size));
+                            seek_id = std.math.cast(u32, try ebml.readUint(r, child.size));
                         } else if (child.id == ebml.ID_SEEK_POSITION) {
                             seek_pos = try ebml.readUint(r, child.size);
                         } else {
+                            if (child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, child.size);
                         }
-                        if (child.size != ebml.UNKNOWN_SIZE) seek_rem -= child.size;
+                        if (child.size != ebml.UNKNOWN_SIZE and seek_rem != ebml.UNKNOWN_SIZE) seek_rem -= child.size;
                     }
 
                     if (seek_id == ebml.ID_CUES and seek_pos != null) {
-                        cues_pos = segment_data_pos + seek_pos.?;
+                        cues_pos = segment_data_pos +| seek_pos.?;
                     }
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) seek_head_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and seek_head_rem != ebml.UNKNOWN_SIZE) seek_head_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_INFO) {
             var info_rem = elem.size;
             while (info_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                info_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &info_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > info_rem) break;
 
                 if (sub.id == ebml.ID_TIMESTAMP_SCALE) {
                     const val = try ebml.readUint(r, sub.size);
                     timestamp_scale = @floatFromInt(val);
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and info_rem != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_TRACKS) {
             var tracks_rem = elem.size;
             while (tracks_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                tracks_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &tracks_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > tracks_rem) break;
 
                 if (sub.id == ebml.ID_TRACK_ENTRY) {
@@ -284,8 +293,7 @@ pub fn findCueSeekPosition(io: std.Io, file_path: []const u8, start_time: f64) !
                     var t_type: ?u64 = null;
 
                     while (entry_rem > 0) {
-                        const trk_child = (try ebml.readElementHeader(r)) orelse break;
-                        entry_rem -= trk_child.header_size;
+                        const trk_child = (try ebml.readChildElementHeader(r, &entry_rem)) orelse break;
                         if (trk_child.size != ebml.UNKNOWN_SIZE and trk_child.size > entry_rem) break;
 
                         if (trk_child.id == ebml.ID_TRACK_NUMBER) {
@@ -293,9 +301,10 @@ pub fn findCueSeekPosition(io: std.Io, file_path: []const u8, start_time: f64) !
                         } else if (trk_child.id == ebml.ID_TRACK_TYPE) {
                             t_type = try ebml.readUint(r, trk_child.size);
                         } else {
+                            if (trk_child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, trk_child.size);
                         }
-                        if (trk_child.size != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
+                        if (trk_child.size != ebml.UNKNOWN_SIZE and entry_rem != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
                     }
 
                     if (t_type) |tt| {
@@ -304,9 +313,10 @@ pub fn findCueSeekPosition(io: std.Io, file_path: []const u8, start_time: f64) !
                         }
                     }
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and tracks_rem != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_CUES) {
             const cue_res = try parseCuesWithOffset(r, elem, timestamp_scale, segment_data_pos, start_time, video_track_num);

@@ -29,8 +29,14 @@ pub fn serveUserManagementPage(
 
         try rows_buf.appendSlice(allocator, "<tr>\n  <td>\n    <div class=\"user-cell\">\n      <div class=\"user-avatar\">");
         if (u.username.len > 0) {
-            const initial = [1]u8{std.ascii.toUpper(u.username[0])};
-            try rows_buf.appendSlice(allocator, &initial);
+            const cp_len = std.unicode.utf8ByteSequenceLength(u.username[0]) catch 1;
+            const safe_len = @min(cp_len, u.username.len);
+            if (safe_len == 1 and u.username[0] < 0x80) {
+                const initial = [1]u8{std.ascii.toUpper(u.username[0])};
+                try utils.escapeHtml(&rows_buf, allocator, &initial);
+            } else {
+                try utils.escapeHtml(&rows_buf, allocator, u.username[0..safe_len]);
+            }
         } else {
             try rows_buf.appendSlice(allocator, "U");
         }
@@ -69,13 +75,16 @@ pub fn serveUserManagementPage(
             try rows_buf.appendSlice(allocator, toggle_html);
         }
 
+        const safe_js_username = try utils.escapeJsAttrAlloc(allocator, u.username);
+        defer allocator.free(safe_js_username);
+
         // Reset Password button
         const reset_html = try std.fmt.allocPrint(allocator,
             \\      <button type="button" class="action-btn reset-btn" onclick="openResetModal({d}, '{s}')" title="Reset Password">
             \\        Reset Pwd
             \\      </button>
             \\
-        , .{ u.id, u.username });
+        , .{ u.id, safe_js_username });
         defer allocator.free(reset_html);
         try rows_buf.appendSlice(allocator, reset_html);
 
@@ -89,7 +98,7 @@ pub fn serveUserManagementPage(
                 \\        </button>
                 \\      </form>
                 \\
-            , .{ u.username, u.id });
+            , .{ safe_js_username, u.id });
             defer allocator.free(delete_html);
             try rows_buf.appendSlice(allocator, delete_html);
         }
@@ -98,13 +107,16 @@ pub fn serveUserManagementPage(
     }
 
     const show_notice = if (notice_message.len > 0) "block" else "none";
+    const safe_notice = try utils.escapeHtmlAlloc(allocator, notice_message);
+    defer allocator.free(safe_notice);
 
     const html_content = try template_engine.render(allocator, @embedFile("../templates/users_management.html"), .{
         .INLINE_CSS = global_css,
         .USER_ROWS = rows_buf.items,
         .NOTICE_DISPLAY = show_notice,
-        .NOTICE_MESSAGE = notice_message,
+        .NOTICE_MESSAGE = safe_notice,
     });
+    defer allocator.free(html_content);
 
     request.respond(html_content, .{
         .status = .ok,
@@ -145,15 +157,20 @@ pub fn handleCreateUserPost(request: *std.http.Server.Request, allocator: std.me
 
 /// Handles POST /admin/users/delete
 pub fn handleDeleteUserPost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, current_username: []const u8, body_buf: *[8192]u8) !void {
-    _ = current_username;
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
 
     const user_id_str = utils.getFormValue(body, "user_id") orelse "";
     if (std.fmt.parseInt(i64, user_id_str, 10)) |id| {
-        users_mod.deleteUserById(database, id) catch |err| {
-            std.debug.print("Delete user error: {}\n", .{err});
-        };
+        const is_self = if (database.catalog) |cat| blk: {
+            if (cat.getUserId(current_username)) |cur_id| break :blk (cur_id == id);
+            break :blk false;
+        } else false;
+        if (!is_self) {
+            users_mod.deleteUserById(database, id) catch |err| {
+                std.debug.print("Delete user error: {}\n", .{err});
+            };
+        }
     } else |_| {}
 
     request.respond("", .{
@@ -166,15 +183,20 @@ pub fn handleDeleteUserPost(request: *std.http.Server.Request, allocator: std.me
 
 /// Handles POST /admin/users/toggle-role
 pub fn handleToggleRolePost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, current_username: []const u8, body_buf: *[8192]u8) !void {
-    _ = current_username;
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
 
     const user_id_str = utils.getFormValue(body, "user_id") orelse "";
     if (std.fmt.parseInt(i64, user_id_str, 10)) |id| {
-        users_mod.toggleAdminRole(database, id) catch |err| {
-            std.debug.print("Toggle role error: {}\n", .{err});
-        };
+        const is_self = if (database.catalog) |cat| blk: {
+            if (cat.getUserId(current_username)) |cur_id| break :blk (cur_id == id);
+            break :blk false;
+        } else false;
+        if (!is_self) {
+            users_mod.toggleAdminRole(database, id) catch |err| {
+                std.debug.print("Toggle role error: {}\n", .{err});
+            };
+        }
     } else |_| {}
 
     request.respond("", .{

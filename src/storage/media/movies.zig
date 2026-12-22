@@ -35,30 +35,42 @@ pub fn addOrUpdateMovie(self: *SratimStorage, movie: schema.Movie) !i64 {
         existing.is_present = movie.is_present;
         existing.file_size = movie.file_size;
         if (!std.mem.eql(u8, existing.clean_name, movie.clean_name)) {
+            const new_clean = try self.allocator.dupe(u8, movie.clean_name);
             self.allocator.free(existing.clean_name);
-            existing.clean_name = try self.allocator.dupe(u8, movie.clean_name);
+            existing.clean_name = new_clean;
         }
         if (movie.tmdb_id) |tid| {
+            const new_title: ?[]const u8 = if (movie.title) |t| try self.allocator.dupe(u8, t) else null;
+            errdefer if (new_title) |t| self.allocator.free(t);
+            const new_overview: ?[]const u8 = if (movie.overview) |o| try self.allocator.dupe(u8, o) else null;
+            errdefer if (new_overview) |o| self.allocator.free(o);
+            const new_poster: ?[]const u8 = if (movie.poster_path) |p| try self.allocator.dupe(u8, p) else null;
+            errdefer if (new_poster) |p| self.allocator.free(p);
+            const new_backdrop: ?[]const u8 = if (movie.backdrop_path) |b| try self.allocator.dupe(u8, b) else null;
+            errdefer if (new_backdrop) |b| self.allocator.free(b);
+            const new_release: ?[]const u8 = if (movie.release_date) |r| try self.allocator.dupe(u8, r) else null;
+            errdefer if (new_release) |r| self.allocator.free(r);
+
             existing.tmdb_id = tid;
-            if (movie.title) |t| {
+            if (new_title) |t| {
                 if (existing.title) |old_t| self.allocator.free(old_t);
-                existing.title = try self.allocator.dupe(u8, t);
+                existing.title = t;
             }
-            if (movie.overview) |o| {
+            if (new_overview) |o| {
                 if (existing.overview) |old_o| self.allocator.free(old_o);
-                existing.overview = try self.allocator.dupe(u8, o);
+                existing.overview = o;
             }
-            if (movie.poster_path) |p| {
+            if (new_poster) |p| {
                 if (existing.poster_path) |old_p| self.allocator.free(old_p);
-                existing.poster_path = try self.allocator.dupe(u8, p);
+                existing.poster_path = p;
             }
-            if (movie.backdrop_path) |b| {
+            if (new_backdrop) |b| {
                 if (existing.backdrop_path) |old_b| self.allocator.free(old_b);
-                existing.backdrop_path = try self.allocator.dupe(u8, b);
+                existing.backdrop_path = b;
             }
-            if (movie.release_date) |r| {
+            if (new_release) |r| {
                 if (existing.release_date) |old_r| self.allocator.free(old_r);
-                existing.release_date = try self.allocator.dupe(u8, r);
+                existing.release_date = r;
             }
         }
         return final_id;
@@ -140,6 +152,9 @@ pub fn getMoviesMissingMetadata(self: *SratimStorage, allocator: std.mem.Allocat
     var it = self.movies.iterator();
     while (it.next()) |e| {
         if (e.value_ptr.is_present and e.value_ptr.tmdb_id == null) {
+            if (self.libraries.get(e.value_ptr.library_id)) |lib| {
+                if (lib.lib_type != .Movies) continue;
+            }
             try list.append(allocator, try e.value_ptr.clone(allocator));
         }
     }
@@ -209,21 +224,32 @@ pub fn linkMovieMetadata(
                 }
             }
         }
+        const new_title = try self.allocator.dupe(u8, title);
+        errdefer self.allocator.free(new_title);
+        const new_overview = if (overview) |ov| try self.allocator.dupe(u8, ov) else null;
+        errdefer if (new_overview) |ov| self.allocator.free(ov);
+        const new_poster = if (poster_path) |po| try self.allocator.dupe(u8, po) else null;
+        errdefer if (new_poster) |po| self.allocator.free(po);
+        const new_backdrop = if (backdrop_path) |bd| try self.allocator.dupe(u8, bd) else null;
+        errdefer if (new_backdrop) |bd| self.allocator.free(bd);
+        const new_release = if (release_date) |rd| try self.allocator.dupe(u8, rd) else null;
+        errdefer if (new_release) |rd| self.allocator.free(rd);
+
         ptr.tmdb_id = tmdb_id;
         if (ptr.title) |t| self.allocator.free(t);
-        ptr.title = try self.allocator.dupe(u8, title);
+        ptr.title = new_title;
 
         if (ptr.overview) |o| self.allocator.free(o);
-        ptr.overview = if (overview) |ov| try self.allocator.dupe(u8, ov) else null;
+        ptr.overview = new_overview;
 
         if (ptr.poster_path) |p| self.allocator.free(p);
-        ptr.poster_path = if (poster_path) |po| try self.allocator.dupe(u8, po) else null;
+        ptr.poster_path = new_poster;
 
         if (ptr.backdrop_path) |b| self.allocator.free(b);
-        ptr.backdrop_path = if (backdrop_path) |bd| try self.allocator.dupe(u8, bd) else null;
+        ptr.backdrop_path = new_backdrop;
 
         if (ptr.release_date) |r| self.allocator.free(r);
-        ptr.release_date = if (release_date) |rd| try self.allocator.dupe(u8, rd) else null;
+        ptr.release_date = new_release;
     } else {
         return error.MovieNotFound;
     }
@@ -333,8 +359,9 @@ pub fn cacheMovieMediaInfo(
                 ptr.file_size = fsz;
             }
         }
+        const new_atj = try self.allocator.dupe(u8, audio_tracks_json);
         ptr.duration_sec = duration_sec;
         if (ptr.audio_tracks_json) |old| self.allocator.free(old);
-        ptr.audio_tracks_json = try self.allocator.dupe(u8, audio_tracks_json);
+        ptr.audio_tracks_json = new_atj;
     }
 }

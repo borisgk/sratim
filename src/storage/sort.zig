@@ -10,8 +10,26 @@ const std = @import("std");
 /// - "\"The Matrix\"" -> "Matrix\""
 /// - "Alien" -> "Alien" (not stripped)
 /// - "The" -> "The" (not stripped)
+fn trimLeadingPunctuationUtf8(title: []const u8) []const u8 {
+    var s = title;
+    while (s.len > 0) {
+        if (s[0] == ' ' or s[0] == '\t' or s[0] == '"' or s[0] == '\'' or s[0] == '(' or s[0] == '[') {
+            s = s[1..];
+        } else if (std.mem.startsWith(u8, s, "«")) {
+            s = s["«".len..];
+        } else if (std.mem.startsWith(u8, s, "“")) {
+            s = s["“".len..];
+        } else if (std.mem.startsWith(u8, s, "‘")) {
+            s = s["‘".len..];
+        } else {
+            break;
+        }
+    }
+    return s;
+}
+
 pub fn getSortTitle(title: []const u8) []const u8 {
-    const trimmed = std.mem.trimStart(u8, title, " \t\"'([«");
+    const trimmed = trimLeadingPunctuationUtf8(title);
     var res = trimmed;
     if (std.ascii.startsWithIgnoreCase(trimmed, "the ")) {
         res = std.mem.trimStart(u8, trimmed[4..], " \t");
@@ -53,10 +71,16 @@ test "getSortTitle strips leading articles" {
     try testing.expectEqualStrings("American Werewolf in London", getSortTitle("An American Werewolf in London"));
     try testing.expectEqualStrings("american werewolf in london", getSortTitle("an american werewolf in london"));
 
-    // Quotes and brackets
+    // Quotes and brackets (including multi-byte UTF-8 guillemets)
     try testing.expectEqualStrings("Matrix\"", getSortTitle("\"The Matrix\""));
     try testing.expectEqualStrings("Matrix'", getSortTitle("'The Matrix'"));
     try testing.expectEqualStrings("Matrix)", getSortTitle("(The Matrix)"));
+    try testing.expectEqualStrings("Matrix»", getSortTitle("«The Matrix»"));
+
+    // Multi-byte UTF-8 titles starting with 0xC2 must NOT be corrupted (STOR-10)
+    try testing.expectEqualStrings("¡Three Amigos!", getSortTitle("¡Three Amigos!"));
+    try testing.expectEqualStrings("¿Quién es?", getSortTitle("¿Quién es?"));
+    try testing.expectEqualStrings("°F", getSortTitle("°F"));
 
     // Non-articles / preserved
     try testing.expectEqualStrings("Alien", getSortTitle("Alien"));

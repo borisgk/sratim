@@ -11,6 +11,7 @@ pub const BitReader = struct {
 
     pub inline fn readBits(self: *BitReader, comptime T: type, num_bits: usize) !T {
         if (num_bits == 0) return 0;
+        if (num_bits > 32) return error.InvalidBitCount;
         if (self.bit_offset + num_bits > self.bytes.len * 8) return error.EndOfBitstream;
         var val: u32 = 0;
         var bits_left = num_bits;
@@ -34,7 +35,10 @@ pub const BitReader = struct {
     }
 
     pub inline fn readSignedBits(self: *BitReader, num_bits: usize) !i32 {
+        if (num_bits == 0) return 0;
+        if (num_bits > 32) return error.InvalidBitCount;
         const u_val = try self.readBits(u32, num_bits);
+        if (num_bits == 32) return @as(i32, @bitCast(u_val));
         const sign_bit = @as(u32, 1) << @intCast(num_bits - 1);
         if ((u_val & sign_bit) != 0) {
             const mask = (@as(u32, 1) << @intCast(num_bits)) - 1;

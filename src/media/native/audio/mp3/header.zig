@@ -30,7 +30,7 @@ pub fn hdr_test_not_mpeg25(h: []const u8) bool {
     return (h[1] & 0x10) != 0;
 }
 pub fn hdr_test_i_stereo(h: []const u8) bool {
-    return (h[3] & 0x10) != 0;
+    return (h[3] & 0xD0) == 0x50;
 }
 pub fn hdr_test_ms_stereo(h: []const u8) bool {
     return (h[3] & 0x20) != 0;
@@ -67,7 +67,7 @@ pub fn hdr_valid(h: []const u8) bool {
     if (h.len < 4) return false;
     return h[0] == 0xFF and
         ((h[1] & 0xF0) == 0xF0 or (h[1] & 0xFE) == 0xE2) and
-        (hdr_get_layer(h) != 0) and
+        (hdr_get_layer(h) == 1) and // Layer III (MP3) only (AUD-21)
         (hdr_get_bitrate(h) != 15) and
         (hdr_get_sample_rate(h) != 3);
 }

@@ -23,8 +23,12 @@ pub inline fn norm__(a: i64, bits: i32) i32 {
         const ubits: u6 = @intCast(bits);
         const half = @as(i64, 1) << (ubits - 1);
         return @intCast((a + half) >> ubits);
+    } else if (bits < 0) {
+        const ubits: u6 = @intCast(@min(-bits, 31));
+        const shifted = a << ubits;
+        return @intCast(std.math.clamp(shifted, std.math.minInt(i32), std.math.maxInt(i32)));
     } else {
-        return @intCast(a);
+        return @intCast(std.math.clamp(a, std.math.minInt(i32), std.math.maxInt(i32)));
     }
 }
 
@@ -265,7 +269,7 @@ pub const SubbandDecoderState = struct {
 
         // Subframe audio data
         const nsamples = nsubsubframes * NUM_SUBBAND_SAMPLES;
-        if (sub_pos.* + nsamples > hdr.npcmblocks) return error.SubbandSampleBufferOverflow;
+        if (sub_pos.* + nsamples > hdr.npcmblocks or sub_pos.* + nsamples > 64) return error.SubbandSampleBufferOverflow;
 
         // VQ encoded subbands
         for (0..hdr.nchannels) |ch| {
@@ -273,6 +277,7 @@ pub const SubbandDecoderState = struct {
                 const vq_idx = try reader.readBits(u10, 10);
                 const scale_val = self.scale_factors[ch][b][0];
                 const vq_samples = &vectors.high_freq_samples[vq_idx];
+                if (nsamples > vq_samples.len) return error.SubbandSampleBufferOverflow;
                 for (0..nsamples) |n| {
                     self.subband_samples[ch][b][NUM_ADPCM_COEFFS + sub_pos.* + n] = clip23(mul4(scale_val, vq_samples[n]));
                 }
@@ -282,6 +287,9 @@ pub const SubbandDecoderState = struct {
         // LFE data
         if (hdr.lfe_present != 0) {
             const nlfesamples = 2 * @as(usize, hdr.lfe_present) * nsubsubframes;
+            if (nlfesamples > MAX_LFE_SAMPLES or lfe_pos.* + nlfesamples > self.lfe_samples.len) {
+                return error.LfeSampleBufferOverflow;
+            }
             var audio_lfe: [MAX_LFE_SAMPLES]i32 = undefined;
             for (0..nlfesamples) |n| {
                 audio_lfe[n] = try reader.readSignedBits(8);

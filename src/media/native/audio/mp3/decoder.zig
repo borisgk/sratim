@@ -147,7 +147,7 @@ pub const Mp3Decoder = struct {
         if (have_full_reservoir) {
             const n_gr: usize = if (hdr_test_mpeg1(hdr)) 2 else 1;
             var grbuf: [2 * 576]f32 = undefined;
-            var ist_pos: [2][39]u8 = undefined;
+            var ist_pos: [2][39]u8 = @splat(@splat(0));
             var scf: [40]f32 = undefined;
             var syn_buf: [(18 + 15) * 64]f32 = undefined;
 
@@ -161,10 +161,12 @@ pub const Mp3Decoder = struct {
                     decodeHuffman(grbuf[ch * 576 .. (ch + 1) * 576], &main_bs, &gr_ptr[ch], &scf, layer3gr_limit);
                 }
 
-                if (hdr_test_i_stereo(hdr)) {
-                    intensityStereo(grbuf[0..576], grbuf[576..1152], &ist_pos[1], &gr_ptr[0], hdr, gr_ptr[1].scalefac_compress);
-                } else if (hdr_is_ms_stereo(hdr)) {
-                    midsideStereo(grbuf[0..576], grbuf[576..1152], 576);
+                if (nch == 2) {
+                    if (hdr_test_i_stereo(hdr)) {
+                        intensityStereo(grbuf[0..576], grbuf[576..1152], &ist_pos[1], &gr_ptr[0], hdr, gr_ptr[1].scalefac_compress);
+                    } else if (hdr_is_ms_stereo(hdr)) {
+                        midsideStereo(grbuf[0..576], grbuf[576..1152], 576);
+                    }
                 }
 
                 for (0..nch) |ch| {
@@ -186,6 +188,9 @@ pub const Mp3Decoder = struct {
                 const pcm_granule_offset = igr * 576 * nch;
                 synthGranule(&self.qmf_state, &grbuf, 18, nch, out_interleaved, pcm_granule_offset, &syn_buf);
             }
+        } else {
+            // Zero output on incomplete bit reservoir instead of returning uninitialized memory (AUD-21)
+            @memset(out_interleaved[0 .. hdr_frame_samples(hdr) * 2], 0.0);
         }
 
         saveReservoir(&self.reserv, &self.reserv_buf, &main_bs, &maindata);

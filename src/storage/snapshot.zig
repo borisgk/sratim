@@ -58,9 +58,40 @@ pub const SnapshotWriteData = struct {
     show_credits: []const schema.ShowCredit = &.{},
 };
 
+/// Atomically and durably saves bytes to `path` using a unique temporary file,
+/// `file.sync(io)`, close, and atomic rename.
+pub fn saveAtomicDurable(allocator: std.mem.Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
+    var rand_bytes: [8]u8 = undefined;
+    io.random(&rand_bytes);
+    const suffix = std.mem.readInt(u64, &rand_bytes, .little);
+
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.{x}.tmp", .{ path, suffix });
+    defer allocator.free(tmp_path);
+
+    errdefer std.Io.Dir.cwd().deleteFile(io, tmp_path) catch {};
+
+    {
+        const file = try std.Io.Dir.cwd().createFile(io, tmp_path, .{});
+        defer file.close(io);
+
+        var file_buf: [65536]u8 = undefined;
+        var writer = file.writer(io, &file_buf);
+        try writer.interface.writeAll(bytes);
+        try writer.interface.flush();
+        try file.sync(io);
+    }
+
+    try std.Io.Dir.cwd().rename(tmp_path, std.Io.Dir.cwd(), path, io);
+}
+
 pub fn snapshot(self: *SratimStorage) !void {
+    self.snapshot_mutex.lockUncancelable(self.io);
+    defer self.snapshot_mutex.unlock(self.io);
+
     self.readLock();
     defer self.readUnlock();
+
+    if (self.snapshot_load_failed) return error.SnapshotLoadFailed;
 
     var user_list = std.ArrayList(schema.User).empty;
     defer user_list.deinit(self.allocator);
@@ -129,8 +160,8 @@ pub fn snapshot(self: *SratimStorage) !void {
     const json_str = try std.json.Stringify.valueAlloc(self.allocator, snap, .{ .whitespace = .minified });
     defer self.allocator.free(json_str);
 
-    // Write atomically to temporary file, then rename
-    try core.snapshot.saveAtomic(self.allocator, self.io, self.file_path, json_str);
+    // Write atomically and durably to temporary file, sync, then rename
+    try saveAtomicDurable(self.allocator, self.io, self.file_path, json_str);
 
     // Reset WAL file since all state is snapshotted
     const wal_file = std.Io.Dir.cwd().createFile(self.io, self.wal_path, .{}) catch return;
@@ -143,6 +174,7 @@ pub fn load(self: *SratimStorage) !bool {
 
     const content = std.Io.Dir.cwd().readFileAlloc(self.io, self.file_path, self.allocator, std.Io.Limit.limited(512 * 1024 * 1024)) catch |err| {
         if (err == error.FileNotFound) return false;
+        self.snapshot_load_failed = true;
         return err;
     };
     defer self.allocator.free(content);
@@ -150,10 +182,13 @@ pub fn load(self: *SratimStorage) !bool {
     const trimmed = std.mem.trim(u8, content, " \t\r\n");
     if (trimmed.len == 0) return false;
 
-    const parsed = try std.json.parseFromSlice(SnapshotData, self.allocator, trimmed, .{
+    const parsed = std.json.parseFromSlice(SnapshotData, self.allocator, trimmed, .{
         .allocate = .alloc_always,
         .ignore_unknown_fields = true,
-    });
+    }) catch |err| {
+        self.snapshot_load_failed = true;
+        return err;
+    };
     defer parsed.deinit();
 
     const val = parsed.value;
@@ -167,6 +202,7 @@ pub fn load(self: *SratimStorage) !bool {
     for (val.users) |u| {
         const cloned = try u.clone(self.allocator);
         try self.users.put(cloned.username, cloned);
+        if (cloned.id >= self.next_user_id) self.next_user_id = cloned.id + 1;
     }
     for (val.sessions) |s| {
         const cloned = try s.clone(self.allocator);
@@ -175,18 +211,22 @@ pub fn load(self: *SratimStorage) !bool {
     for (val.libraries) |l| {
         const cloned = try l.clone(self.allocator);
         try self.libraries.put(cloned.id, cloned);
+        if (cloned.id >= self.next_library_id) self.next_library_id = cloned.id + 1;
     }
     for (val.movies) |m| {
         const cloned = try m.clone(self.allocator);
         try self.movies.put(cloned.id, cloned);
+        if (cloned.id >= self.next_movie_id) self.next_movie_id = cloned.id + 1;
     }
     for (val.shows) |sh| {
         const cloned = try sh.clone(self.allocator);
         try self.shows.put(cloned.id, cloned);
+        if (cloned.id >= self.next_show_id) self.next_show_id = cloned.id + 1;
     }
     for (val.episodes) |ep| {
         const cloned = try ep.clone(self.allocator);
         try self.episodes.put(cloned.id, cloned);
+        if (cloned.id >= self.next_episode_id) self.next_episode_id = cloned.id + 1;
     }
     std.Io.Dir.cwd().createDirPath(self.io, self.persons_dir) catch |err| {
         std.debug.print("Failed to ensure persons directory {s}: {}\n", .{ self.persons_dir, err });
@@ -255,10 +295,12 @@ pub fn load(self: *SratimStorage) !bool {
     for (val.movie_credits) |cr| {
         const cloned = try cr.clone(self.allocator);
         try self.movie_credits.put(cloned.id, cloned);
+        if (cloned.id >= self.next_credit_id) self.next_credit_id = cloned.id + 1;
     }
     for (val.show_credits) |cr| {
         const cloned = try cr.clone(self.allocator);
         try self.show_credits.put(cloned.id, cloned);
+        if (cloned.id >= self.next_credit_id) self.next_credit_id = cloned.id + 1;
     }
 
     // Version 2 upgrade: schedule refetch for all TV shows to upgrade to full aggregate credits

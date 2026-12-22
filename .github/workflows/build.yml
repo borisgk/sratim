@@ -19,8 +19,25 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    name: Run Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+
+      - name: Run Zig Test Suite
+        run: zig build test --summary all
+
   build:
     name: Build ${{ matrix.name }}
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -117,11 +134,12 @@ jobs:
           TAG: ${{ steps.tag_version.outputs.new_tag }}
           REPO: ${{ github.repository }}
         run: |
+          DELIM="EOF_$(openssl rand -hex 16)"
           {
-            echo "changelog<<EOF"
+            echo "changelog<<${DELIM}"
             node scripts/release-notes.js
             echo ""
-            echo "EOF"
+            echo "${DELIM}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Download All Artifacts
@@ -164,7 +182,9 @@ jobs:
           mkdir -p ~/.ssh
           echo "$HOMEBREW_TAP_SSH_KEY" > ~/.ssh/tap_deploy_key
           chmod 600 ~/.ssh/tap_deploy_key
-          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_deploy_key -o StrictHostKeyChecking=no"
+          ssh-keyscan -H github.com >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_deploy_key -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts"
 
           git clone git@github.com:borisgk/homebrew-sratim.git /tmp/homebrew-sratim
           node scripts/bump-formula.js /tmp/homebrew-sratim/Formula/sratim.rb "$TAG" "$SHA256"

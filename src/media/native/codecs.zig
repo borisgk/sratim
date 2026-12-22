@@ -83,6 +83,59 @@ fn formatAv1CodecString(allocator: std.mem.Allocator, width: u32, height: u32, a
     return CodecResult{ .dynamic_str = dynamic_str };
 }
 
+fn findChildBoxPayloadInStsd(stsd_raw: []const u8, fourcc: *const [4]u8) ?[]const u8 {
+    // VisualSampleEntry inside stsd: 16-byte stsd header + 86-byte visual sample entry header = 102
+    if (stsd_raw.len < 110) return null;
+    var pos: usize = 102;
+    while (pos + 8 <= stsd_raw.len) {
+        const bsize: usize = std.mem.readInt(u32, stsd_raw[pos..][0..4], .big);
+        if (bsize < 8 or pos + bsize > stsd_raw.len) break;
+        if (std.mem.eql(u8, stsd_raw[pos + 4 ..][0..4], fourcc)) {
+            return stsd_raw[pos + 8 .. pos + bsize];
+        }
+        pos += bsize;
+    }
+    return null;
+}
+
+fn formatAvcCodecString(allocator: std.mem.Allocator, avcc: ?[]const u8) !CodecResult {
+    if (avcc) |c| {
+        // AVCDecoderConfigurationRecord: [0]=version(1), [1]=AVCProfileIndication, [2]=profile_compatibility, [3]=AVCLevelIndication
+        if (c.len >= 4 and c[0] == 1) {
+            const dynamic_str = try std.fmt.allocPrint(
+                allocator,
+                "video/mp4; codecs=\"avc1.{x:0>2}{x:0>2}{x:0>2}, mp4a.40.2\"",
+                .{ c[1], c[2], c[3] },
+            );
+            return CodecResult{ .dynamic_str = dynamic_str };
+        }
+    }
+    return CodecResult{ .static_str = "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"" };
+}
+
+fn formatHevcCodecString(allocator: std.mem.Allocator, fourcc: []const u8, width: u32, height: u32, hvcc: ?[]const u8) !CodecResult {
+    if (hvcc) |c| {
+        // HEVCDecoderConfigurationRecord: [0]=version(1), [1]=space(2)|tier(1)|profile(5), [12]=general_level_idc
+        if (c.len >= 13 and c[0] == 1) {
+            const profile_idc: u8 = c[1] & 0x1F;
+            const tier_char: u8 = if ((c[1] & 0x20) != 0) 'H' else 'L';
+            const level_idc: u8 = c[12];
+            if (profile_idc > 0 and level_idc > 0) {
+                const dynamic_str = try std.fmt.allocPrint(
+                    allocator,
+                    "video/mp4; codecs=\"{s}.{d}.4.{c}{d}.B0, mp4a.40.2\"",
+                    .{ fourcc, profile_idc, tier_char, level_idc },
+                );
+                return CodecResult{ .dynamic_str = dynamic_str };
+            }
+        }
+    }
+    const luma = width * height;
+    const min_level: u32 = if (luma > 8_912_896) 156 else if (luma > 2_228_224) 150 else if (luma > 983_040) 120 else 93;
+    const dynamic_str = try std.fmt.allocPrint(allocator, "video/mp4; codecs=\"{s}.2.4.L{d}.B0, mp4a.40.2\"", .{ fourcc, min_level });
+    return CodecResult{ .dynamic_str = dynamic_str };
+}
+
 /// Computes browser-compatible video MIME codec string based on container CodecID, resolution, and optional CodecPrivate.
 pub fn getVideoCodecString(
     allocator: std.mem.Allocator,
@@ -92,12 +145,9 @@ pub fn getVideoCodecString(
     codec_private: ?[]const u8,
 ) !CodecResult {
     if (std.mem.eql(u8, codec_id, "V_MPEG4/ISO/AVC")) {
-        return CodecResult{ .static_str = "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"" };
+        return formatAvcCodecString(allocator, codec_private);
     } else if (std.mem.eql(u8, codec_id, "V_MPEGH/ISO/HEVC")) {
-        const luma = width * height;
-        const min_level: u32 = if (luma > 8_912_896) 156 else if (luma > 2_228_224) 150 else if (luma > 983_040) 120 else 93;
-        const dynamic_str = try std.fmt.allocPrint(allocator, "video/mp4; codecs=\"hev1.2.4.L{d}.B0, mp4a.40.2\"", .{min_level});
-        return CodecResult{ .dynamic_str = dynamic_str };
+        return formatHevcCodecString(allocator, "hev1", width, height, codec_private);
     } else if (std.mem.eql(u8, codec_id, "V_AV1")) {
         return formatAv1CodecString(allocator, width, height, codec_private);
     } else if (std.mem.eql(u8, codec_id, "V_VP9")) {
@@ -115,12 +165,11 @@ pub fn getVideoCodecStringFromFourCC(
     stsd_raw: ?[]const u8,
 ) !CodecResult {
     if (std.mem.eql(u8, &fourcc, "avc1")) {
-        return CodecResult{ .static_str = "video/mp4; codecs=\"avc1.4d401e, mp4a.40.2\"" };
+        const avcc = if (stsd_raw) |s| findChildBoxPayloadInStsd(s, "avcC") else null;
+        return formatAvcCodecString(allocator, avcc);
     } else if (std.mem.eql(u8, &fourcc, "hev1") or std.mem.eql(u8, &fourcc, "hvc1")) {
-        const luma = width * height;
-        const min_level: u32 = if (luma > 8_912_896) 156 else if (luma > 2_228_224) 150 else if (luma > 983_040) 120 else 93;
-        const dynamic_str = try std.fmt.allocPrint(allocator, "video/mp4; codecs=\"{s}.2.4.L{d}.B0, mp4a.40.2\"", .{ fourcc, min_level });
-        return CodecResult{ .dynamic_str = dynamic_str };
+        const hvcc = if (stsd_raw) |s| findChildBoxPayloadInStsd(s, "hvcC") else null;
+        return formatHevcCodecString(allocator, &fourcc, width, height, hvcc);
     } else if (std.mem.eql(u8, &fourcc, "av01")) {
         const av1c = if (stsd_raw) |s| extractAv1cFromStsd(s) else null;
         return formatAv1CodecString(allocator, width, height, av1c);

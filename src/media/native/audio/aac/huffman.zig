@@ -406,9 +406,13 @@ pub fn decodeEscape(reader: *BitReader) !i32 {
     var count: usize = 0;
     while ((try reader.readBit()) == 1) {
         count += 1;
+        // ISO/IEC 14496-3 caps spectral values at 8191 (count <= 9); cap at 16 to guarantee
+        // shift (count + 4 <= 20) and i32 conversion cannot overflow on corrupt bitstreams.
+        if (count > 16) return error.InvalidEscapeSequence;
     }
+    const shift: u5 = @intCast(count + 4);
     const val = try reader.readBits(u32, count + 4);
-    return @intCast((@as(u32, 1) << @as(u5, @intCast(count + 4))) + val);
+    return @intCast((@as(u32, 1) << shift) + val);
 }
 
 pub const CB1_2_UNPACK: [81][4]i32 = blk: {

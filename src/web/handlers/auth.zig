@@ -130,7 +130,7 @@ pub fn handleLoginPost(request: *std.http.Server.Request, allocator: std.mem.All
     // Create session
     const token = try session_mod.createSession(database, allocator, io, username.?, is_admin);
     defer allocator.free(token);
-    const cookie_value = try std.fmt.allocPrint(allocator, "session={s}; Path=/; HttpOnly; SameSite=Strict", .{token});
+    const cookie_value = try std.fmt.allocPrint(allocator, "session={s}; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400", .{token});
     defer allocator.free(cookie_value);
 
     var target_location: []const u8 = "/";

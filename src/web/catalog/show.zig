@@ -27,14 +27,16 @@ pub fn renderCastCard(
     try writer.appendSlice(allocator, "\">\n            <div class=\"cast-avatar-wrapper\">\n");
 
     if (profile_path) |p| {
+        const safe_p_js = try utils.escapeJsAttrAlloc(allocator, p);
+        defer allocator.free(safe_p_js);
         try writer.appendSlice(allocator, "                <img class=\"cast-avatar\" src=\"/images/profiles/w185");
-        try writer.appendSlice(allocator, p);
+        try utils.escapeHtml(writer, allocator, p);
         try writer.appendSlice(allocator, "\" alt=\"");
         try utils.escapeHtml(writer, allocator, name);
         try writer.appendSlice(allocator, "\" loading=\"lazy\" onerror=\"if(!this.dataset.triedTmdb){this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185");
-        try writer.appendSlice(allocator, p);
+        try writer.appendSlice(allocator, safe_p_js);
         try writer.appendSlice(allocator, "';fetch('/api/images/cache?path='+encodeURIComponent('");
-        try writer.appendSlice(allocator, p);
+        try writer.appendSlice(allocator, safe_p_js);
         try writer.appendSlice(allocator, "')).catch(()=>{});}else{this.style.display='none';this.nextElementSibling.style.display='flex';}\">\n");
         try writer.appendSlice(allocator, "                <div class=\"cast-avatar-placeholder\" style=\"display:none;\">\n");
         try writer.appendSlice(allocator, "                    <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" width=\"40\" height=\"40\">\n");
@@ -140,7 +142,7 @@ pub fn renderShowPage(
     var seasons_buf = std.ArrayList(u8).empty;
     defer seasons_buf.deinit(allocator);
 
-    var current_season: i32 = -1;
+    var current_season: ?i32 = null;
 
     for (episodes) |ep| {
         if (!ep.is_present) continue;
@@ -149,8 +151,8 @@ pub fn renderShowPage(
         const season = @as(i32, @intCast(ep.season));
         const episode = @as(i32, @intCast(ep.episode));
 
-        if (season != current_season) {
-            if (current_season != -1) {
+        if (current_season == null or season != current_season.?) {
+            if (current_season != null) {
                 try seasons_buf.appendSlice(allocator, "    </div>\n</section>\n");
             }
             current_season = season;
@@ -195,7 +197,7 @@ pub fn renderShowPage(
 
         if (ep_still_path_opt != null and ep_still_path_opt.?.len > 0) {
             try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" loading=\"lazy\" alt=\"still\" src=\"/images/backdrops/original");
-            try seasons_buf.appendSlice(allocator, ep_still_path_opt.?);
+            try utils.escapeHtml(&seasons_buf, allocator, ep_still_path_opt.?);
             try seasons_buf.appendSlice(allocator, "\">\n");
         }
 
@@ -230,7 +232,7 @@ pub fn renderShowPage(
         try seasons_buf.appendSlice(allocator, "</p>\n        </div>\n    </div>\n");
     }
 
-    if (current_season != -1) {
+    if (current_season != null) {
         try seasons_buf.appendSlice(allocator, "    </div>\n</section>\n");
     } else {
         try seasons_buf.appendSlice(allocator, "<p class=\"no-episodes-msg\">No episodes found.</p>\n");
@@ -269,7 +271,9 @@ pub fn renderShowPage(
                 if (creator_count > 0) {
                     try creators_buf.appendSlice(allocator, ", ");
                 }
-                const link = try std.fmt.allocPrint(allocator, "<a href=\"/person?id={d}\" class=\"show-creator-link\">{s}</a>", .{ c.person_id, c.name });
+                const safe_creator = try utils.escapeHtmlAlloc(allocator, c.name);
+                defer allocator.free(safe_creator);
+                const link = try std.fmt.allocPrint(allocator, "<a href=\"/person?id={d}\" class=\"show-creator-link\">{s}</a>", .{ c.person_id, safe_creator });
                 defer allocator.free(link);
                 try creators_buf.appendSlice(allocator, link);
                 creator_count += 1;
@@ -297,7 +301,9 @@ pub fn renderShowPage(
                 if (director_count > 0) {
                     try directors_buf.appendSlice(allocator, ", ");
                 }
-                const link = try std.fmt.allocPrint(allocator, "<a href=\"/person?id={d}\" class=\"show-creator-link\">{s}</a>", .{ c.person_id, c.name });
+                const safe_director = try utils.escapeHtmlAlloc(allocator, c.name);
+                defer allocator.free(safe_director);
+                const link = try std.fmt.allocPrint(allocator, "<a href=\"/person?id={d}\" class=\"show-creator-link\">{s}</a>", .{ c.person_id, safe_director });
                 defer allocator.free(link);
                 try directors_buf.appendSlice(allocator, link);
                 director_count += 1;
@@ -342,7 +348,7 @@ pub fn renderShowPage(
 
     if (show.backdrop_path != null and show.backdrop_path.?.len > 0) {
         try backdrop_html.appendSlice(allocator, "<div class=\"show-backdrop\" style=\"background-image: url('/images/backdrops/original");
-        try backdrop_html.appendSlice(allocator, show.backdrop_path.?);
+        try utils.escapeHtml(&backdrop_html, allocator, show.backdrop_path.?);
         try backdrop_html.appendSlice(allocator, "')\"></div>");
     }
 
@@ -371,11 +377,16 @@ pub fn renderShowPage(
         );
     }
 
+    const safe_show_title = try utils.escapeHtmlAlloc(allocator, show.title);
+    defer allocator.free(safe_show_title);
+    const safe_lib_name = try utils.escapeHtmlAlloc(allocator, lib_name);
+    defer allocator.free(safe_lib_name);
+
     return try template_engine.render(allocator, show_view_template, .{
         .INLINE_CSS = global_css,
-        .SHOW_TITLE = show.title,
+        .SHOW_TITLE = safe_show_title,
         .LIBRARY_ID = lib_id_str,
-        .LIBRARY_NAME = lib_name,
+        .LIBRARY_NAME = safe_lib_name,
         .SEASON_TABS_HTML = tabs_buf.items,
         .SEASONS_HTML = seasons_buf.items,
         .CAST_HTML = cast_buf.items,

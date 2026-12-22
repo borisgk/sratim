@@ -18,8 +18,30 @@ pub const mkv_streamer = @import("media/native/mkv/mkv_streamer.zig");
 /// Initializes the asynchronous I/O backend and starts accepting incoming HTTP connections.
 pub var app_dir: std.Io.Dir = undefined;
 
-pub fn main() !void {
+pub fn main(init: std.process.Init.Minimal) !void {
     const gpa = std.heap.smp_allocator;
+
+    // Handle CLI flags (--help / -h / --version / -v) before starting the server (STOR-17)
+    {
+        var arg_it = try init.args.iterateAllocator(gpa);
+        defer arg_it.deinit();
+        _ = arg_it.next(); // skip argv[0]
+        while (arg_it.next()) |arg| {
+            if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
+                std.debug.print(
+                    \\Sratim Media Server ({s})
+                    \\Usage: sratim [--help | --version]
+                    \\
+                    \\Configuration is loaded from ./config.json (dev mode) or the platform system config directory.
+                    \\
+                , .{build_options.version});
+                return;
+            } else if (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v")) {
+                std.debug.print("sratim {s}\n", .{build_options.version});
+                return;
+            }
+        }
+    }
 
     // Initialize the thread-based asynchronous I/O backend (uses epoll/kqueue under the hood)
     var t = std.Io.Threaded.init(gpa, .{});
@@ -72,9 +94,16 @@ pub fn main() !void {
                 \\}
                 \\
             ;
-            std.Io.Dir.cwd().writeFile(io, .{ .sub_path = config_path, .data = default_config }) catch |err| {
+            if (std.Io.Dir.cwd().createFile(io, config_path, .{
+                .permissions = if (builtin.os.tag == .windows) .default_file else .fromMode(0o600),
+            })) |cfg_file| {
+                defer cfg_file.close(io);
+                cfg_file.writeStreamingAll(io, default_config) catch |err| {
+                    std.debug.print("Notice: could not write default config at {s}: {}\n", .{ config_path, err });
+                };
+            } else |err| {
                 std.debug.print("Notice: could not create default config at {s}: {}\n", .{ config_path, err });
-            };
+            }
         }
 
         app_dir = std.Io.Dir.openDirAbsolute(io, data_dir, .{}) catch |err| {
@@ -97,12 +126,6 @@ pub fn main() !void {
     const logs_json_path = if (is_dev_mode) "logs.json" else try std.fs.path.join(gpa, &.{ data_dir, "logs.json" });
     const logs_wal_path = if (is_dev_mode) "logs.wal" else try std.fs.path.join(gpa, &.{ data_dir, "logs.wal" });
 
-    var sratim_storage = db_mod.engine.SratimStorage.init(gpa, io, sratim_json_path, sratim_wal_path, persons_dir);
-    defer sratim_storage.deinit();
-
-    var logs_storage = db_mod.logs_engine.LogsStorage.init(gpa, io, logs_json_path, logs_wal_path);
-    defer logs_storage.deinit();
-
     defer if (!is_dev_mode) {
         gpa.free(sratim_json_path);
         gpa.free(sratim_wal_path);
@@ -111,13 +134,20 @@ pub fn main() !void {
         gpa.free(logs_wal_path);
     };
 
+    var sratim_storage = db_mod.engine.SratimStorage.init(gpa, io, sratim_json_path, sratim_wal_path, persons_dir);
+    defer sratim_storage.deinit();
+
+    var logs_storage = db_mod.logs_engine.LogsStorage.init(gpa, io, logs_json_path, logs_wal_path);
+    defer logs_storage.deinit();
+
     // Load snapshots from disk (JSON snapshot + replay WAL if exists)
     if (sratim_storage.load()) |loaded| {
         if (loaded) {
             std.debug.print("Loaded catalog database snapshot from {s}\n", .{sratim_json_path});
         }
     } else |err| {
-        std.debug.print("WARNING: Failed to load catalog database from {s}: {}\n", .{ sratim_json_path, err });
+        std.debug.print("FATAL: Failed to load existing catalog database from {s}: {} (refusing to start and risk overwriting catalog)\n", .{ sratim_json_path, err });
+        return err;
     }
 
     if (logs_storage.load()) |loaded| {
@@ -128,17 +158,26 @@ pub fn main() !void {
         std.debug.print("WARNING: Failed to load logs database from {s}: {}\n", .{ logs_json_path, err });
     }
 
+    var shutdown_flag = std.atomic.Value(bool).init(false);
+
     // Start background checkpoint thread for periodic snapshot compaction (every 60s)
     const CheckpointCtx = struct {
         logs_storage: *db_mod.logs_engine.LogsStorage,
         io: std.Io,
+        shutdown_flag: *std.atomic.Value(bool),
     };
     const checkpoint_worker = struct {
         fn run(ctx: CheckpointCtx) void {
-            while (true) {
-                ctx.io.sleep(std.Io.Duration.fromSeconds(60), .awake) catch break;
+            while (!ctx.shutdown_flag.load(.acquire)) {
+                var elapsed: usize = 0;
+                while (elapsed < 60 and !ctx.shutdown_flag.load(.acquire)) : (elapsed += 1) {
+                    ctx.io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch return;
+                }
+                if (ctx.shutdown_flag.load(.acquire)) break;
                 ctx.logs_storage.snapshot() catch |err| {
-                    std.debug.print("Checkpoint: failed to snapshot logs storage: {}\n", .{err});
+                    if (err != error.SnapshotLoadFailed) {
+                        std.debug.print("Checkpoint: failed to snapshot logs storage: {}\n", .{err});
+                    }
                 };
             }
         }
@@ -147,8 +186,12 @@ pub fn main() !void {
     const checkpoint_thread = try std.Thread.spawn(.{}, checkpoint_worker, .{CheckpointCtx{
         .logs_storage = &logs_storage,
         .io = io,
+        .shutdown_flag = &shutdown_flag,
     }});
-    checkpoint_thread.detach();
+    defer {
+        shutdown_flag.store(true, .release);
+        checkpoint_thread.join();
+    }
 
     var database = db_mod.Database.init(&sratim_storage, &logs_storage);
 
@@ -160,26 +203,68 @@ pub fn main() !void {
     };
     std.debug.print("Library scan complete.\n", .{});
 
-    fetcher.startFetcherThread(gpa, io, &database, config.getTmdbToken(), config.tmdb_proxy) catch |err| {
+    const fetcher_thread: ?std.Thread = fetcher.startFetcherThread(gpa, io, &database, config.getTmdbToken(), config.tmdb_proxy, &shutdown_flag) catch |err| blk: {
         std.debug.print("Failed to start TMDB fetcher: {}\n", .{err});
+        break :blk null;
+    };
+    defer if (fetcher_thread) |ft| {
+        shutdown_flag.store(true, .release);
+        ft.join();
     };
 
     // Parse the loopback IP and start listening on port from config
     const addr = try std.Io.net.IpAddress.parseIp4("0.0.0.0", config.port);
     var srv = try std.Io.net.IpAddress.listen(&addr, io, .{ .reuse_address = true });
+    defer srv.deinit(io);
 
     std.debug.print("Listening on http://0.0.0.0:{d}\n", .{config.port});
 
+    const max_concurrent_connections: usize = 256;
+    var active_connections = std.atomic.Value(usize).init(0);
+
+    const ConnectionCtx = struct {
+        stream: std.Io.net.Stream,
+        io: std.Io,
+        config: *const config_mod.Config,
+        database: *db_mod.Database,
+        active_connections: *std.atomic.Value(usize),
+    };
+    const connection_worker = struct {
+        fn run(ctx: ConnectionCtx) void {
+            defer _ = ctx.active_connections.fetchSub(1, .acq_rel);
+            server.handleConnection(ctx.stream, ctx.io, ctx.config, ctx.database);
+        }
+    }.run;
+
     // Main server loop: accept connections forever
-    while (true) {
+    while (!shutdown_flag.load(.acquire)) {
         // Blocks until a new client connects
         const stream = srv.accept(io) catch |err| {
             std.debug.print("Accept error: {}\n", .{err});
             continue;
         };
 
-        // Spawn a brand new OS thread to handle the client
-        const thread = try std.Thread.spawn(.{}, server.handleConnection, .{ stream, io, &config, &database });
+        const prev_active = active_connections.fetchAdd(1, .acq_rel);
+        if (prev_active >= max_concurrent_connections) {
+            _ = active_connections.fetchSub(1, .acq_rel);
+            std.debug.print("Connection limit ({d}) reached, rejecting client\n", .{max_concurrent_connections});
+            stream.socket.close(io);
+            continue;
+        }
+
+        // Spawn a bounded OS thread to handle the client without crashing on resource exhaustion
+        const thread = std.Thread.spawn(.{}, connection_worker, .{ConnectionCtx{
+            .stream = stream,
+            .io = io,
+            .config = &config,
+            .database = &database,
+            .active_connections = &active_connections,
+        }}) catch |err| {
+            _ = active_connections.fetchSub(1, .acq_rel);
+            std.debug.print("Failed to spawn connection thread: {}\n", .{err});
+            stream.socket.close(io);
+            continue;
+        };
 
         // Detach the thread so it runs independently, allowing the main loop to instantly continue
         thread.detach();
@@ -266,6 +351,7 @@ test {
     _ = @import("web/handlers/show_test.zig");
     _ = @import("web/handlers/auth.zig");
     _ = @import("web/handlers/api_v1/auth.zig");
+    _ = @import("web/handlers/player/common.zig");
     _ = @import("web/handlers/player/raw.zig");
     _ = @import("web/catalog/cards_test.zig");
     if (build_options.test_audio) {

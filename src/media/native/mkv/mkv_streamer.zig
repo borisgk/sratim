@@ -34,7 +34,7 @@ pub fn canStreamMkvNatively(
     var has_supported_video = false;
     for (tracks) |t| {
         if (t.track_type == .Video) {
-            if (track_parser.isSupportedVideoCodec(t.codec_id)) {
+            if (track_parser.isSupportedVideoCodec(t.codec_id) and t.stsd_raw != null and !t.has_content_encoding) {
                 has_supported_video = true;
                 break;
             }
@@ -63,6 +63,7 @@ pub fn canStreamMkvNatively(
     }
 
     if (audio_track_opt) |at| {
+        if (at.has_content_encoding) return false;
         const is_native_aac = (at.stsd_raw != null and at.channels <= 2);
         const is_transcodable = transcoder_mod.StreamAudioTranscoder.isNativeSupportedCodec(at.codec_id);
         if (!is_native_aac and !is_transcodable) return false;
@@ -211,6 +212,14 @@ pub fn streamMkvGeneric(
     if (audio_track_opt) |at| {
         const astsd = if (needs_audio_transcode) synthetic_aac_stsd.? else at.stsd_raw.?;
         audio_timescale = if (!needs_audio_transcode and at.sample_rate > 0) at.sample_rate else 48000;
+        // For HE-AAC (SBR) passthrough, align mdhd timescale to core AudioSpecificConfig sample_rate (1024 core samples/frame) (MED-14)
+        if (!needs_audio_transcode) {
+            if (at.codec_private) |cp| {
+                if (transcoder_mod.aac_dec.parseAudioSpecificConfig(cp)) |asc| {
+                    if (asc.sample_rate > 0) audio_timescale = asc.sample_rate;
+                } else |_| {}
+            }
+        }
         audio_mp4_track_opt = isobmff.Mp4MediaTrack{
             .track_id = 2,
             .stream_idx = at.stream_idx,
@@ -248,7 +257,8 @@ pub fn streamMkvGeneric(
         demux_reader.seekTo(seek_cluster_offset) catch {};
     }
 
-    var block_rdr = BlockReader.init(&demux_reader.interface, 1_000_000);
+    const timecode_scale_ns = track_parser.parseMkvTimecodeScale(io, file_path);
+    var block_rdr = BlockReader.init(&demux_reader.interface, timecode_scale_ns);
     if (audio_track_opt) |at| {
         const spf: u32 = if (std.mem.eql(u8, at.codec_id, "A_AC3") or std.mem.eql(u8, at.codec_id, "A_EAC3"))
             1536
@@ -323,7 +333,7 @@ pub fn streamMkvGeneric(
                 const expected_audio_samples = (elapsed_v_ms * @as(u64, audio_timescale)) / 1000;
                 const DRIFT_THRESHOLD_SAMPLES: u64 = 48000; // 1000ms
                 if (expected_audio_samples > running_audio_samples + DRIFT_THRESHOLD_SAMPLES) {
-                    const gap_samples = expected_audio_samples - running_audio_samples;
+                    const gap_samples = @min(expected_audio_samples - running_audio_samples, @as(u64, audio_timescale) * 10);
                     try audio_transcoder.?.encodeSilenceSamples(allocator, @intCast(gap_samples), &transcoded_audio_frames);
                 } else if (running_audio_samples > expected_audio_samples + DRIFT_THRESHOLD_SAMPLES) {
                     audio_transcoder.?.dropSamples(1024);
@@ -341,8 +351,9 @@ pub fn streamMkvGeneric(
 
             if (blk.track_num == video_trk.track_num) {
                 if (pending_video_blocks.items.len == 0) {
-                    // First block of stream MUST be a keyframe
+                    // First block of stream MUST be a keyframe at or after the requested Cue keyframe (MED-12)
                     if (!blk.is_keyframe) continue;
+                    if (seq_num == 1 and seek_keyframe_pts_sec > 0.0 and blk.pts_sec + 0.05 < seek_keyframe_pts_sec) continue;
                 } else if (blk.is_keyframe) {
                     // Next GOP keyframe reached
                     next_gop_keyframe = blk;
@@ -358,15 +369,21 @@ pub fn streamMkvGeneric(
 
                     if (!first_audio_seen) {
                         first_audio_seen = true;
-                        if (needs_audio_transcode and audio_transcoder != null and blk.pts_ms > kf_pts + 25) {
+                        if (blk.pts_ms > kf_pts + 25) {
                             const gap_ms = blk.pts_ms - kf_pts;
-                            const gap_samples = (gap_ms * @as(u64, audio_timescale)) / 1000;
-                            try audio_transcoder.?.encodeSilenceSamples(allocator, @intCast(gap_samples), &transcoded_audio_frames);
+                            const gap_samples = @min((gap_ms * @as(u64, audio_timescale)) / 1000, @as(u64, audio_timescale) * 10);
+                            if (needs_audio_transcode and audio_transcoder != null) {
+                                try audio_transcoder.?.encodeSilenceSamples(allocator, @intCast(gap_samples), &transcoded_audio_frames);
+                            } else {
+                                // Advance passthrough audio baseMediaDecodeTime to preserve seek A/V sync (MED-14)
+                                running_audio_samples += gap_samples;
+                            }
                         }
                     }
                 }
 
                 if (needs_audio_transcode) {
+                    if (blk.payload_size == 0 or blk.payload_size > 4 * 1024 * 1024) continue;
                     const t_a0 = std.Io.Timestamp.now(io, .awake);
                     payload_reader.seekTo(blk.payload_offset) catch {
                         has_error.* = true;
@@ -389,6 +406,11 @@ pub fn streamMkvGeneric(
         t_collect_us += t_coll_0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
 
         if (pending_video_blocks.items.len == 0) break; // EOF reached
+
+        // Flush remaining FIFO and encoder lookahead samples on the final fragment (MED-20)
+        if (next_gop_keyframe == null and needs_audio_transcode and audio_transcoder != null) {
+            try audio_transcoder.?.flush(allocator, &transcoded_audio_frames);
+        }
 
         // Resolve GOP video samples (DTS, PTS, CTTS)
         const t_g0 = std.Io.Timestamp.now(io, .awake);
@@ -444,9 +466,9 @@ pub fn streamMkvGeneric(
         var total_a_bytes: usize = 0;
         for (a_samples.items) |s| total_a_bytes += s.size;
 
-        const base_video_dts = v_samples[0].dts - seek_base_video_dts.?;
+        const base_video_dts = v_samples[0].dts -| seek_base_video_dts.?;
         const base_audio_dts = running_audio_samples;
-        running_audio_samples += @as(u64, a_samples.items.len) * 1024;
+        for (a_samples.items) |s| running_audio_samples += s.dts_delta;
 
         if (seq_num == 1) {
             const now_us = t_start.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();

@@ -37,6 +37,7 @@ pub const MkvTrackInfo = struct {
     channels: u16 = 2,
     language: [4]u8 = "und\x00".*,
     stsd_raw: ?[]u8 = null,
+    has_content_encoding: bool = false,
 
     pub fn deinit(self: *MkvTrackInfo, allocator: std.mem.Allocator) void {
         allocator.free(self.codec_id);

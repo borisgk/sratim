@@ -9,7 +9,9 @@ pub const IdentityMatrix = [_]u8{
 
 /// Helper to write an ISOBMFF Box into a dynamic buffer.
 pub fn appendBox(out: *std.ArrayList(u8), allocator: std.mem.Allocator, box_type: *const [4]u8, payload: []const u8) !void {
-    const size: u32 = @intCast(payload.len + 8);
+    const size_u64: u64 = @as(u64, payload.len) + 8;
+    if (size_u64 > std.math.maxInt(u32)) return error.BoxTooLarge;
+    const size: u32 = @intCast(size_u64);
     var hdr: [8]u8 = undefined;
     std.mem.writeInt(u32, hdr[0..4], size, .big);
     @memcpy(hdr[4..8], box_type);
@@ -52,7 +54,7 @@ pub fn buildInitSegment(
     std.mem.writeInt(u32, mvhd_hdr[20..24], 0x00010000, .big); // rate = 1.0
     std.mem.writeInt(u16, mvhd_hdr[24..26], 0x0100, .big); // volume = 1.0
     @memcpy(mvhd_hdr[36..72], &IdentityMatrix);
-    const next_track_id: u32 = if (audio_track_opt) |at| @max(video_track.track_id, at.track_id) + 1 else video_track.track_id + 1;
+    const next_track_id: u32 = if (audio_track_opt) |at| @max(video_track.track_id, at.track_id) +| 1 else video_track.track_id +| 1;
     std.mem.writeInt(u32, mvhd_hdr[96..100], next_track_id, .big);
     try appendBox(&moov_buf, allocator, "mvhd", &mvhd_hdr);
 
@@ -341,12 +343,13 @@ fn buildTrafBox(
         }
     }
 
+    if (data_offset > std.math.maxInt(i32)) return error.FragmentTooLarge;
     const trun_version: u8 = if (has_ctts) 1 else 0;
     var trun_hdr: [12]u8 = undefined;
     trun_hdr[0] = trun_version;
     std.mem.writeInt(u24, trun_hdr[1..4], @intCast(trun_flags), .big);
     std.mem.writeInt(u32, trun_hdr[4..8], @intCast(samples.len), .big);
-    std.mem.writeInt(u32, trun_hdr[8..12], data_offset, .big);
+    std.mem.writeInt(i32, trun_hdr[8..12], @intCast(data_offset), .big);
     try trun_buf.appendSlice(allocator, &trun_hdr);
 
     for (samples) |s| {

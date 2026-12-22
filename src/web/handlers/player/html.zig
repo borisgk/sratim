@@ -49,23 +49,14 @@ pub fn handlePlayer(
 
         var safe_label: std.ArrayList(u8) = .empty;
         defer safe_label.deinit(allocator);
-        for (track.label) |ch| {
-            if (ch == '"' or ch == '\\') {
-                try safe_label.append(allocator, '\\');
-            }
-            try safe_label.append(allocator, ch);
-        }
+        try utils.escapeJsonString(&safe_label, allocator, track.label);
 
         var safe_codec: std.ArrayList(u8) = .empty;
         defer safe_codec.deinit(allocator);
-        for (track.codec) |ch| {
-            if (ch == '"' or ch == '\\') {
-                try safe_codec.append(allocator, '\\');
-            }
-            try safe_codec.append(allocator, ch);
-        }
+        try utils.escapeJsonString(&safe_codec, allocator, track.codec);
 
         const track_str = try std.fmt.allocPrint(allocator, "{{\"id\":{},\"label\":\"{s}\",\"codec\":\"{s}\"}}", .{ track.id, safe_label.items, safe_codec.items });
+        defer allocator.free(track_str);
         try json_out.appendSlice(allocator, track_str);
     }
     try json_out.appendSlice(allocator, "]");
@@ -78,23 +69,14 @@ pub fn handlePlayer(
 
         var safe_label: std.ArrayList(u8) = .empty;
         defer safe_label.deinit(allocator);
-        for (track.label) |ch| {
-            if (ch == '"' or ch == '\\') {
-                try safe_label.append(allocator, '\\');
-            }
-            try safe_label.append(allocator, ch);
-        }
+        try utils.escapeJsonString(&safe_label, allocator, track.label);
 
         var safe_lang: std.ArrayList(u8) = .empty;
         defer safe_lang.deinit(allocator);
-        for (track.language) |ch| {
-            if (ch == '"' or ch == '\\') {
-                try safe_lang.append(allocator, '\\');
-            }
-            try safe_lang.append(allocator, ch);
-        }
+        try utils.escapeJsonString(&safe_lang, allocator, track.language);
 
         const track_str = try std.fmt.allocPrint(allocator, "{{\"id\":{},\"label\":\"{s}\",\"language\":\"{s}\"}}", .{ track.id, safe_label.items, safe_lang.items });
+        defer allocator.free(track_str);
         try sub_json_out.appendSlice(allocator, track_str);
     }
     try sub_json_out.appendSlice(allocator, "]");
@@ -204,8 +186,12 @@ fn generatePlayerHtml(
     audio_transcoder_mode: []const u8,
     return_url: []const u8,
 ) ![]u8 {
-    const min = @as(u32, @intFromFloat(duration)) / 60;
-    const sec = @as(u32, @intFromFloat(duration)) % 60;
+    const safe_dur_sec: u32 = if (std.math.isFinite(duration) and duration > 0.0)
+        @intFromFloat(@min(duration, @as(f64, @floatFromInt(std.math.maxInt(u32)))))
+    else
+        0;
+    const min = safe_dur_sec / 60;
+    const sec = safe_dur_sec % 60;
     const time_str = try std.fmt.allocPrint(allocator, "{d}:{d:0>2}", .{ min, sec });
     defer allocator.free(time_str);
 
@@ -221,10 +207,17 @@ fn generatePlayerHtml(
     defer return_url_escaped.deinit(allocator);
     try utils.escapeForJs(&return_url_escaped, allocator, return_url);
 
+    var codec_escaped: std.ArrayList(u8) = .empty;
+    defer codec_escaped.deinit(allocator);
+    try utils.escapeForJs(&codec_escaped, allocator, codec_str);
+
+    const return_url_html = try utils.escapeHtmlAlloc(allocator, return_url);
+    defer allocator.free(return_url_html);
+
     const rendered_js = try template_engine.render(allocator, player_js_tmpl, .{
         .DURATION = duration,
         .MEDIA_QUERY = media_query,
-        .CODEC_STR = codec_str,
+        .CODEC_STR = codec_escaped.items,
         .AUDIO_TRACKS_JSON = audio_tracks_json,
         .SUBTITLE_TRACKS_JSON = subtitle_tracks_json,
         .START_POSITION = start_position,
@@ -247,6 +240,6 @@ fn generatePlayerHtml(
         .STATS_JS = rendered_stats_js,
         .TIME_STR = time_str,
         .MEDIA_TITLE = title_html.items,
-        .RETURN_URL = return_url,
+        .RETURN_URL = return_url_html,
     });
 }

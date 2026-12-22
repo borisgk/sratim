@@ -13,6 +13,8 @@ pub const SratimStorage = struct {
     wal_path: []const u8,
     persons_dir: []const u8,
     rwlock: std.Io.RwLock = .init,
+    snapshot_mutex: std.Io.Mutex = .init,
+    snapshot_load_failed: bool = false,
 
     users: core.Table(schema.User, .{ .primary_key = "username" }),
     sessions: core.Table(schema.Session, .{ .primary_key = "token" }),
@@ -88,6 +90,8 @@ pub const SratimStorage = struct {
 
     // User operations
     pub const getUser = users_mod.getUser;
+    pub const getUserId = users_mod.getUserId;
+    pub const isUserAdmin = users_mod.isUserAdmin;
     pub const createUser = users_mod.createUser;
     pub const updateUserPassword = users_mod.updateUserPassword;
     pub const deleteUser = users_mod.deleteUser;

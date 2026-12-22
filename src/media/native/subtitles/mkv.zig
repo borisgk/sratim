@@ -33,8 +33,7 @@ pub fn peekMkvSubtitleSample(
         if (elem.id == ebml.ID_TRACKS) {
             var tracks_rem = elem.size;
             while (tracks_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                tracks_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &tracks_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > tracks_rem) break;
 
                 if (sub.id == ebml.ID_TRACK_ENTRY) {
@@ -43,8 +42,7 @@ pub fn peekMkvSubtitleSample(
                     var t_type: ?u64 = null;
 
                     while (entry_rem > 0) {
-                        const trk_child = (try ebml.readElementHeader(r)) orelse break;
-                        entry_rem -= trk_child.header_size;
+                        const trk_child = (try ebml.readChildElementHeader(r, &entry_rem)) orelse break;
                         if (trk_child.size != ebml.UNKNOWN_SIZE and trk_child.size > entry_rem) break;
 
                         if (trk_child.id == ebml.ID_TRACK_NUMBER) {
@@ -52,9 +50,10 @@ pub fn peekMkvSubtitleSample(
                         } else if (trk_child.id == ebml.ID_TRACK_TYPE) {
                             t_type = try ebml.readUint(r, trk_child.size);
                         } else {
+                            if (trk_child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, trk_child.size);
                         }
-                        if (trk_child.size != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
+                        if (trk_child.size != ebml.UNKNOWN_SIZE and entry_rem != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
                     }
 
                     if (t_type) |tt| {
@@ -66,9 +65,10 @@ pub fn peekMkvSubtitleSample(
                         current_stream_idx += 1;
                     }
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and tracks_rem != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_CLUSTER) {
             if (first_cluster_elem == null) {
@@ -94,7 +94,13 @@ pub fn peekMkvSubtitleSample(
     var text_buf = std.ArrayList(u8).empty;
     defer text_buf.deinit(allocator);
 
-    while (true) {
+    // Bound peek scanning so sparse "und" subtitle tracks don't scan multi-GB files to EOF (MED-25)
+    const start_peek_pos = file_reader.logicalPos();
+    const max_peek_bytes: u64 = 16 * 1024 * 1024;
+    var elements_scanned: usize = 0;
+
+    while (elements_scanned < 20_000 and file_reader.logicalPos() -| start_peek_pos < max_peek_bytes) {
+        elements_scanned += 1;
         const sub = (ebml.readElementHeader(r) catch break) orelse break;
 
         if (sub.id == ebml.ID_CLUSTER or sub.id == ebml.ID_SEGMENT) {
@@ -155,14 +161,13 @@ pub fn peekMkvSubtitleSample(
             defer if (block_payload) |bp| allocator.free(bp);
 
             while (bg_rem > 0) {
-                const bg_child = (ebml.readElementHeader(r) catch break) orelse break;
-                bg_rem -= bg_child.header_size;
-                if (bg_child.size != ebml.UNKNOWN_SIZE and bg_child.size > bg_rem) break;
+                const bg_child = (ebml.readChildElementHeader(r, &bg_rem) catch break) orelse break;
+                if (bg_child.size == ebml.UNKNOWN_SIZE or (bg_rem != ebml.UNKNOWN_SIZE and bg_child.size > bg_rem)) break;
 
                 if (bg_child.id == ebml.ID_BLOCK) {
-                    if (bg_child.size < 4) {
+                    if (bg_child.size < 4 or bg_child.size > 1024 * 1024) {
                         try ebml.skipBytes(r, bg_child.size);
-                        bg_rem -= bg_child.size;
+                        if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                         continue;
                     }
 
@@ -172,7 +177,7 @@ pub fn peekMkvSubtitleSample(
 
                     const track_res = ebml.decodeVint(header_buf[0..peek_len]) catch {
                         try ebml.skipBytes(r, bg_child.size - peek_len);
-                        bg_rem -= bg_child.size;
+                        if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                         continue;
                     };
                     if (track_res.value == target_track_num.?) {
@@ -190,6 +195,7 @@ pub fn peekMkvSubtitleSample(
                             if (rem_to_read > 0) {
                                 try r.readSliceAll(p_buf[already_in_hdr..]);
                             }
+                            if (block_payload) |old| allocator.free(old);
                             block_payload = p_buf;
                         } else {
                             try ebml.skipBytes(r, bg_child.size - peek_len);
@@ -197,10 +203,10 @@ pub fn peekMkvSubtitleSample(
                     } else {
                         try ebml.skipBytes(r, bg_child.size - peek_len);
                     }
-                    bg_rem -= bg_child.size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                 } else {
                     try ebml.skipBytes(r, bg_child.size);
-                    bg_rem -= bg_child.size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                 }
             }
 
@@ -267,23 +273,22 @@ pub fn extractMkvSubtitlesVtt(
         if (elem.id == ebml.ID_INFO) {
             var info_rem = elem.size;
             while (info_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                info_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &info_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > info_rem) break;
 
                 if (sub.id == ebml.ID_TIMESTAMP_SCALE) {
                     const val = try ebml.readUint(r, sub.size);
                     timestamp_scale = @floatFromInt(val);
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and info_rem != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_TRACKS) {
             var tracks_rem = elem.size;
             while (tracks_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                tracks_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &tracks_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > tracks_rem) break;
 
                 if (sub.id == ebml.ID_TRACK_ENTRY) {
@@ -292,8 +297,7 @@ pub fn extractMkvSubtitlesVtt(
                     var t_type: ?u64 = null;
 
                     while (entry_rem > 0) {
-                        const trk_child = (try ebml.readElementHeader(r)) orelse break;
-                        entry_rem -= trk_child.header_size;
+                        const trk_child = (try ebml.readChildElementHeader(r, &entry_rem)) orelse break;
                         if (trk_child.size != ebml.UNKNOWN_SIZE and trk_child.size > entry_rem) break;
 
                         if (trk_child.id == ebml.ID_TRACK_NUMBER) {
@@ -301,9 +305,10 @@ pub fn extractMkvSubtitlesVtt(
                         } else if (trk_child.id == ebml.ID_TRACK_TYPE) {
                             t_type = try ebml.readUint(r, trk_child.size);
                         } else {
+                            if (trk_child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, trk_child.size);
                         }
-                        if (trk_child.size != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
+                        if (trk_child.size != ebml.UNKNOWN_SIZE and entry_rem != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
                     }
 
                     if (t_type) |tt| {
@@ -315,9 +320,10 @@ pub fn extractMkvSubtitlesVtt(
                         current_stream_idx += 1;
                     }
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and tracks_rem != ebml.UNKNOWN_SIZE) tracks_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_CLUSTER) {
             // First cluster found - save it and break to start cluster scanning
@@ -434,14 +440,13 @@ fn parseClusters(
             var bg_duration_raw: ?u64 = null;
 
             while (bg_rem > 0) {
-                const bg_child = (ebml.readElementHeader(r) catch break) orelse break;
-                bg_rem -= bg_child.header_size;
-                if (bg_child.size != ebml.UNKNOWN_SIZE and bg_child.size > bg_rem) break;
+                const bg_child = (ebml.readChildElementHeader(r, &bg_rem) catch break) orelse break;
+                if (bg_child.size == ebml.UNKNOWN_SIZE or (bg_rem != ebml.UNKNOWN_SIZE and bg_child.size > bg_rem)) break;
 
                 if (bg_child.id == ebml.ID_BLOCK) {
-                    if (bg_child.size < 4) {
+                    if (bg_child.size < 4 or bg_child.size > 1024 * 1024) {
                         try ebml.skipBytes(r, bg_child.size);
-                        bg_rem -= bg_child.size;
+                        if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                         continue;
                     }
 
@@ -451,7 +456,7 @@ fn parseClusters(
 
                     const track_res = ebml.decodeVint(header_buf[0..peek_len]) catch {
                         try ebml.skipBytes(r, bg_child.size - peek_len);
-                        bg_rem -= bg_child.size;
+                        if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                         continue;
                     };
                     bg_track_num = track_res.value;
@@ -471,6 +476,7 @@ fn parseClusters(
                             if (rem_to_read > 0) {
                                 try r.readSliceAll(p_buf[already_in_hdr..]);
                             }
+                            if (block_payload) |old| allocator.free(old);
                             block_payload = p_buf;
                         } else {
                             try ebml.skipBytes(r, bg_child.size - peek_len);
@@ -478,13 +484,13 @@ fn parseClusters(
                     } else {
                         try ebml.skipBytes(r, bg_child.size - peek_len);
                     }
-                    bg_rem -= bg_child.size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                 } else if (bg_child.id == ebml.ID_BLOCK_DURATION) {
                     bg_duration_raw = try ebml.readUint(r, bg_child.size);
-                    bg_rem -= bg_child.size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                 } else {
                     try ebml.skipBytes(r, bg_child.size);
-                    bg_rem -= bg_child.size;
+                    if (bg_rem != ebml.UNKNOWN_SIZE) bg_rem -= bg_child.size;
                 }
             }
 

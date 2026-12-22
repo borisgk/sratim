@@ -21,11 +21,11 @@ pub const AacDecoder = struct {
     sbr_present: bool = false,
     ext_sample_rate: ?u32 = null,
 
-    // Overlap-add delay buffers for up to 6 channels:
-    // 0: Left, 1: Right, 2: Center, 3: Ls, 4: Rs, 5: LFE
-    delay: [6][1024]f32 = @splat(@splat(0.0)),
-    last_ch_pcm: [6][1024]f32 = @splat(@splat(0.0)),
-    prev_window_shape: [6]u1 = @splat(0),
+    // Overlap-add delay buffers for up to 8 channels (7.1):
+    // 0: Left, 1: Right, 2: Center, 3: LFE, 4: Ls, 5: Rs, 6: Lb/Cs, 7: Rb
+    delay: [8][1024]f32 = @splat(@splat(0.0)),
+    last_ch_pcm: [8][1024]f32 = @splat(@splat(0.0)),
+    prev_window_shape: [8]u1 = @splat(0),
     seed: u32 = 0x31415926,
     lcg_state: u32 = 0x38181449,
     frame_count: usize = 0,
@@ -72,17 +72,28 @@ pub const AacDecoder = struct {
             const protection_absent = raw_bytes[1] & 1;
             const header_size: usize = if (protection_absent == 1) 7 else 9;
             if (raw_bytes.len < header_size) return error.InputBufferTooSmall;
+            const sf_idx: u4 = @intCast((raw_bytes[2] >> 2) & 0x0F);
+            if (sf_idx < tables.FREQ_INDICES.len) {
+                self.sample_rate_idx = sf_idx;
+                self.sample_rate = tables.FREQ_INDICES[sf_idx];
+            }
+            const ch_cfg: u16 = ((@as(u16, raw_bytes[2] & 0x01)) << 2) | (raw_bytes[3] >> 6);
+            if (ch_cfg > 0) {
+                self.channels = if (ch_cfg == 7) 8 else ch_cfg;
+            }
             const frame_len = (@as(usize, raw_bytes[3] & 0x03) << 11) | (@as(usize, raw_bytes[4]) << 3) | (@as(usize, raw_bytes[5] >> 5));
+            if (frame_len < header_size) return error.InvalidAdtsFrameLength;
             const actual_len = @min(frame_len, raw_bytes.len);
+            if (actual_len < header_size) return error.InputBufferTooSmall;
             raw_bytes = raw_bytes[header_size..actual_len];
         }
 
         var reader = BitReader.init(raw_bytes);
 
-        // Buffers for 6 channels (1024 time samples each)
-        // 0: Left, 1: Right, 2: Center, 3: Ls, 4: Rs, 5: LFE
-        var ch_pcm: [6][1024]f32 = @splat(@splat(0.0));
-        var has_ch: [6]bool = @splat(false);
+        // Buffers for up to 8 channels (1024 time samples each)
+        // 0: Left, 1: Right, 2: Center, 3: LFE, 4: Ls, 5: Rs, 6: Lb/Cs, 7: Rb
+        var ch_pcm: [8][1024]f32 = @splat(@splat(0.0));
+        var has_ch: [8]bool = @splat(false);
 
         var sce_count: usize = 0;
         var cpe_count: usize = 0;
@@ -104,7 +115,15 @@ pub const AacDecoder = struct {
             _ = tag;
             switch (elem_type) {
                 0 => { // ID_SCE (Single Channel Element)
-                    const ch_idx: usize = if (self.channels >= 6) (if (sce_count == 0) 2 else 3) else 0;
+                    // Collision-free slot mapping for 1ch, 3ch, 4ch, 5ch, 5.1, and 7.1 (AUD-13)
+                    const ch_idx: usize = if (self.channels <= 1)
+                        0
+                    else if (sce_count == 0)
+                        2
+                    else if (sce_count == 1)
+                        6
+                    else
+                        7;
                     self.decodeChannel(&reader, &ch_pcm[ch_idx], ch_idx) catch |err| {
                         if (err == error.EndOfBitstream and (has_ch[0] or has_ch[2])) break;
                         return err;
@@ -113,8 +132,16 @@ pub const AacDecoder = struct {
                     sce_count += 1;
                 },
                 1 => { // ID_CPE (Channel Pair Element)
-                    const ch_l: usize = if (cpe_count == 0) 0 else 4;
-                    const ch_r: usize = if (cpe_count == 0) 1 else 5;
+                    const ch_l: usize = switch (cpe_count) {
+                        0 => 0,
+                        1 => 4,
+                        else => 6,
+                    };
+                    const ch_r: usize = switch (cpe_count) {
+                        0 => 1,
+                        1 => 5,
+                        else => 7,
+                    };
                     self.decodeCpe(&reader, &ch_pcm[ch_l], &ch_pcm[ch_r], ch_l, ch_r) catch |err| {
                         if (err == error.EndOfBitstream and (has_ch[0] or has_ch[2])) break;
                         return err;
@@ -227,10 +254,10 @@ pub const AacDecoder = struct {
         const INV_PCM_SCALE: f32 = 1.0 / 65536.0;
         self.last_ch_pcm = ch_pcm;
 
-        if (self.channels >= 6 and (has_ch[0] or has_ch[2])) {
-            // 5.1 Surround Downmixing to Stereo (ITU-R BS.775 / FFmpeg SWR normalization):
-            // L_out = (L + C * 0.7071 + Ls * 0.7071) / (1 + sqrt(2))
-            // R_out = (R + C * 0.7071 + Rs * 0.7071) / (1 + sqrt(2))
+        if (self.channels >= 3 and (has_ch[0] or has_ch[2])) {
+            // Multichannel (3ch/4ch/5ch/5.1/7.1) Downmixing to Stereo (ITU-R BS.775 / FFmpeg SWR normalization)
+            const has_back_pair = has_ch[6] and has_ch[7];
+            const has_cs = has_ch[6] and !has_ch[7];
             const NORM_51: f32 = 1.0 / (1.0 + 2.0 * tables.LEVEL_3DB);
             const scale = INV_PCM_SCALE * NORM_51;
             const v_scale: @Vector(8, f32) = @splat(scale);
@@ -240,8 +267,16 @@ pub const AacDecoder = struct {
                 const l: @Vector(8, f32) = ch_pcm[0][s..][0..8].*;
                 const r: @Vector(8, f32) = ch_pcm[1][s..][0..8].*;
                 const c: @Vector(8, f32) = ch_pcm[2][s..][0..8].*;
-                const ls: @Vector(8, f32) = ch_pcm[4][s..][0..8].*;
-                const rs: @Vector(8, f32) = ch_pcm[5][s..][0..8].*;
+                var ls: @Vector(8, f32) = ch_pcm[4][s..][0..8].*;
+                var rs: @Vector(8, f32) = ch_pcm[5][s..][0..8].*;
+                if (has_back_pair) {
+                    ls += ch_pcm[6][s..][0..8].*;
+                    rs += ch_pcm[7][s..][0..8].*;
+                } else if (has_cs) {
+                    const cs: @Vector(8, f32) = ch_pcm[6][s..][0..8].*;
+                    ls += cs;
+                    rs += cs;
+                }
                 const l_out = dsp.mulAdd(@Vector(8, f32), c + ls, v_3db, l) * v_scale;
                 const r_out = dsp.mulAdd(@Vector(8, f32), c + rs, v_3db, r) * v_scale;
                 out_stereo_pcm[s * 2 ..][0..16].* = @shuffle(
@@ -410,8 +445,8 @@ pub const AacDecoder = struct {
                                 const vl: @Vector(4, f32) = spec_l[k..][0..4].*;
                                 spec_r[k..][0..4].* = vl * v_is_scale;
                             }
-                        } else if (ms_mask[g][sfb]) {
-                            // Mid/Side (M/S) stereo (SWB offsets are multiples of 4)
+                        } else if (ms_mask[g][sfb] and cb_r != 13) {
+                            // Mid/Side (M/S) stereo (skip PNS bands; SWB offsets are multiples of 4)
                             var k: usize = start;
                             while (k < end) : (k += 4) {
                                 const vm: @Vector(4, f32) = spec_l[k..][0..4].*;
@@ -454,12 +489,14 @@ pub const AacDecoder = struct {
             var k: usize = 0;
             while (k < ics.max_sfb) {
                 const sect_cb = try reader.readBits(u4, 4);
+                if (sect_cb == 12) return error.ReservedCodebook;
                 var sect_len: usize = 0;
                 while (true) {
                     const incr = try reader.readBits(usize, bits_len);
                     sect_len += incr;
                     if (incr != max_incr) break;
                 }
+                if (sect_len == 0) return error.InvalidSectionLength;
                 const end_k = @min(ics.max_sfb, k + sect_len);
                 while (k < end_k) : (k += 1) {
                     sfb_cb[g][k] = sect_cb;
@@ -479,9 +516,9 @@ pub const AacDecoder = struct {
                 if (cb == 0) {
                     sfb_sf[g][sfb] = 0;
                 } else if (cb == 14 or cb == 15) {
-                    // Intensity stereo position
+                    // Intensity stereo position (clamped to prevent Inf/NaN delay poisoning, AUD-12)
                     const sym = try huffman.decodeSymbol(reader, &huffman.SF_TRIE);
-                    is_pos += @as(i32, @intCast(sym)) - 60;
+                    is_pos = std.math.clamp(is_pos + (@as(i32, @intCast(sym)) - 60), -128, 128);
                     sfb_sf[g][sfb] = is_pos;
                 } else if (cb == 13) {
                     // PNS noise energy
@@ -493,11 +530,12 @@ pub const AacDecoder = struct {
                         const sym = try huffman.decodeSymbol(reader, &huffman.SF_TRIE);
                         noise_nrg += @as(i32, @intCast(sym)) - 60;
                     }
+                    noise_nrg = std.math.clamp(noise_nrg, -256, 255);
                     sfb_sf[g][sfb] = noise_nrg;
                 } else {
-                    // Normal scale factor (cb 1..11)
+                    // Normal scale factor (cb 1..11; ISO/IEC 14496-3 range 0..255, AUD-12)
                     const sym = try huffman.decodeSymbol(reader, &huffman.SF_TRIE);
-                    sf += @as(i32, @intCast(sym)) - 60;
+                    sf = std.math.clamp(sf + (@as(i32, @intCast(sym)) - 60), 0, 255);
                     sfb_sf[g][sfb] = sf;
                 }
             }

@@ -3,30 +3,46 @@ const tmdb = @import("tmdb.zig");
 const metadata_mod = @import("../db/metadata.zig");
 const db_mod = @import("../db/db.zig");
 
-pub fn startFetcherThread(allocator: std.mem.Allocator, io: std.Io, database: *db_mod.Database, token: ?[]const u8, proxy_url: ?[]const u8) !void {
+pub fn startFetcherThread(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    database: *db_mod.Database,
+    token: ?[]const u8,
+    proxy_url: ?[]const u8,
+    shutdown_flag: *std.atomic.Value(bool),
+) !?std.Thread {
     if (token == null or token.?.len == 0) {
         std.debug.print("TMDB background fetcher disabled (no token configured)\n", .{});
-        return;
+        return null;
     }
 
-    // Spawn the thread
-    const thread = try std.Thread.spawn(.{}, fetcherLoop, .{ allocator, io, database, token.?, proxy_url });
-    thread.detach();
+    // Spawn the thread (caller owns joining on shutdown)
+    return try std.Thread.spawn(.{}, fetcherLoop, .{ allocator, io, database, token.?, proxy_url, shutdown_flag });
 }
 
-fn fetcherLoop(allocator: std.mem.Allocator, io: std.Io, database: *db_mod.Database, token: []const u8, proxy_url: ?[]const u8) void {
+fn fetcherLoop(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    database: *db_mod.Database,
+    token: []const u8,
+    proxy_url: ?[]const u8,
+    shutdown_flag: *std.atomic.Value(bool),
+) void {
     std.debug.print("TMDB background fetcher started.\n", .{});
 
-    while (true) {
-        fetchMissingMovies(allocator, io, database, token, proxy_url);
-        fetchMissingShows(allocator, io, database, token, proxy_url);
-        fetchMissingEpisodes(allocator, io, database, token, proxy_url);
-        backfillMovieCredits(allocator, io, database, token, proxy_url);
-        backfillShowCredits(allocator, io, database, token, proxy_url);
-        refreshPersonDetails(allocator, io, database, token, proxy_url);
+    while (!shutdown_flag.load(.acquire)) {
+        if (!shutdown_flag.load(.acquire)) fetchMissingMovies(allocator, io, database, token, proxy_url);
+        if (!shutdown_flag.load(.acquire)) fetchMissingShows(allocator, io, database, token, proxy_url);
+        if (!shutdown_flag.load(.acquire)) fetchMissingEpisodes(allocator, io, database, token, proxy_url);
+        if (!shutdown_flag.load(.acquire)) backfillMovieCredits(allocator, io, database, token, proxy_url);
+        if (!shutdown_flag.load(.acquire)) backfillShowCredits(allocator, io, database, token, proxy_url);
+        if (!shutdown_flag.load(.acquire)) refreshPersonDetails(allocator, io, database, token, proxy_url);
 
-        // Sleep 30 seconds before polling again
-        io.sleep(std.Io.Duration.fromSeconds(30), .awake) catch {};
+        // Sleep 30 seconds in 1-second increments so shutdown wakes promptly
+        var elapsed: usize = 0;
+        while (elapsed < 30 and !shutdown_flag.load(.acquire)) : (elapsed += 1) {
+            io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch return;
+        }
     }
 }
 
@@ -58,12 +74,27 @@ fn fetchMissingMovies(allocator: std.mem.Allocator, io: std.Io, database: *db_mo
             if (parsed_name.year) |y| allocator.free(y);
         }
 
-        const results = tmdb.searchMovie(allocator, io, parsed_name.clean, parsed_name.year, token, proxy_url) catch |err| {
+        var results = tmdb.searchMovie(allocator, io, parsed_name.clean, parsed_name.year, token, proxy_url) catch |err| {
             std.debug.print("TMDB fetcher error searching for {s}: {}\n", .{ movie.clean_name, err });
             io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch {};
             continue;
         };
         defer results.deinit();
+
+        // Fallback: if a year was stripped (e.g. "Blade Runner 2049") and yielded 0 matches,
+        // retry once with the full cleaned filename and no year filter before marking not_found (MED-19).
+        if (results.value.results.len == 0 and parsed_name.year != null) {
+            const full_clean = allocator.dupe(u8, std.mem.trim(u8, movie.clean_name, " \t\r\n.-_")) catch null;
+            if (full_clean) |fc| {
+                defer allocator.free(fc);
+                std.mem.replaceScalar(u8, fc, '.', ' ');
+                std.mem.replaceScalar(u8, fc, '_', ' ');
+                if (tmdb.searchMovie(allocator, io, fc, null, token, proxy_url)) |fallback_res| {
+                    results.deinit();
+                    results = fallback_res;
+                } else |_| {}
+            }
+        }
 
         if (results.value.results.len > 0) {
             const first = results.value.results[0];
@@ -260,7 +291,9 @@ fn backfillMovieCredits(allocator: std.mem.Allocator, io: std.Io, database: *db_
             };
         } else |err| {
             std.debug.print("TMDB fetcher error fetching credits for {s}: {}\n", .{ movie.clean_name, err });
-            metadata_mod.markMovieCreditsFetched(database, movie.id);
+            if (err == error.NotFound) {
+                metadata_mod.markMovieCreditsFetched(database, movie.id);
+            }
         }
 
         io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch {};
@@ -321,7 +354,9 @@ fn backfillShowCredits(allocator: std.mem.Allocator, io: std.Io, database: *db_m
             };
         } else |err| {
             std.debug.print("TMDB fetcher error fetching credits for show {s}: {}\n", .{ show.title, err });
-            metadata_mod.markShowCreditsFetched(database, show.id);
+            if (err == error.NotFound) {
+                metadata_mod.markShowCreditsFetched(database, show.id);
+            }
         }
 
         io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch {};
@@ -398,7 +433,9 @@ fn refreshPersonDetails(allocator: std.mem.Allocator, io: std.Io, database: *db_
             }
         } else |err| {
             std.debug.print("TMDB fetcher error fetching details for {s}: {}\n", .{ person.name, err });
-            metadata_mod.markPersonDetailsFetched(database, person.id);
+            if (err == error.NotFound) {
+                metadata_mod.markPersonDetailsFetched(database, person.id);
+            }
         }
 
         io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch {};

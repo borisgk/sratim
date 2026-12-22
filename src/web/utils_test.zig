@@ -90,6 +90,45 @@ test "escapeJsonString and escapeJsonAlloc" {
     const esc_res = try utils.escapeJsonAlloc(alloc, "{\"key\": \"val\\n\"}");
     defer alloc.free(esc_res);
     try testing.expectEqualStrings("{\\\"key\\\": \\\"val\\\\n\\\"}", esc_res);
+
+    // Test script breakout and control char escaping (WEB-05)
+    const xss_json = try utils.escapeJsonAlloc(alloc, "</script><img src=x>&\x00\x1f");
+    defer alloc.free(xss_json);
+    try testing.expectEqualStrings("\\u003c/script\\u003e\\u003cimg src=x\\u003e\\u0026\\u0000\\u001f", xss_json);
+
+    // Test JS-in-HTML-attribute escaping (WEB-05)
+    const attr_js = try utils.escapeJsAttrAlloc(alloc, "Ocean's \"11\" </script>");
+    defer alloc.free(attr_js);
+    try testing.expect(std.mem.indexOf(u8, attr_js, "\"") == null);
+    try testing.expect(std.mem.indexOf(u8, attr_js, "<") == null);
+    try testing.expect(std.mem.indexOf(u8, attr_js, "\\&#39;") != null);
+}
+
+test "isValidTmdbCacheRelPath and writeFileAtomic (WEB-07, WEB-09)" {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    try testing.expect(utils.isValidTmdbCacheRelPath("posters/w185/abc_123.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/original/xyz-9.png"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("profiles/w342/p1.webp"));
+
+    try testing.expect(!utils.isValidTmdbCacheRelPath(""));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("../sratim.json"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("posters/w185/a?b=1.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("posters/w185/a#frag.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("evil/w185/a.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("posters/w999/a.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("posters/w185/sub/a.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("posters/w185/.hidden"));
+
+    const test_dir = "tmp/test_atomic_write";
+    try std.Io.Dir.cwd().createDirPath(testing.io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(testing.io, test_dir) catch {};
+
+    try utils.writeFileAtomic(std.Io.Dir.cwd(), testing.io, alloc, test_dir ++ "/img.jpg", "jpeg-bytes");
+    const got = try std.Io.Dir.cwd().readFileAlloc(testing.io, test_dir ++ "/img.jpg", alloc, std.Io.Limit.limited(1024));
+    defer alloc.free(got);
+    try testing.expectEqualStrings("jpeg-bytes", got);
 }
 
 test "escapeHtml with clean and special characters" {

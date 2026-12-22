@@ -164,3 +164,60 @@ test "rescanning resets stale tmdb_id when episode season/episode numbers are re
     try testing.expectEqual(@as(i32, 1), ep_after.episode);
     try testing.expectEqual(@as(?i64, null), ep_after.tmdb_id);
 }
+
+test "STOR-07: scanning offline/missing library path preserves existing movie and show presence" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const snap_path = "tmp/test_scanner_offline.json";
+    const wal_path = "tmp/test_scanner_offline.wal";
+    const persons_dir = "tmp/test_scanner_offline_persons";
+    const missing_movies_dir = "tmp/test_scanner_nonexistent_movies_mount";
+    const missing_shows_dir = "tmp/test_scanner_nonexistent_shows_mount";
+
+    defer std.Io.Dir.cwd().deleteFile(testing.io, snap_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, wal_path) catch {};
+    defer std.Io.Dir.cwd().deleteTree(testing.io, persons_dir) catch {};
+
+    var storage = engine.SratimStorage.init(allocator, testing.io, snap_path, wal_path, persons_dir);
+    defer storage.deinit();
+
+    var db = db_mod.Database.forCatalog(&storage);
+    const mov_lib = try storage.addLibrary("Offline Movies", missing_movies_dir, .Movies);
+    const show_lib = try storage.addLibrary("Offline Shows", missing_shows_dir, .Shows);
+
+    _ = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = mov_lib.id,
+        .file_path = "Inception.mkv",
+        .clean_name = "Inception",
+        .is_present = true,
+    });
+    const show_id = try storage.addOrUpdateShow(.{
+        .id = 0,
+        .library_id = show_lib.id,
+        .path = "Dark",
+        .title = "Dark",
+        .is_present = true,
+    });
+    _ = try storage.addOrUpdateEpisode(.{
+        .id = 0,
+        .show_id = show_id,
+        .file_path = "Dark/S01E01.mkv",
+        .season = 1,
+        .episode = 1,
+        .is_present = true,
+    });
+
+    // Full scan and single-library scans must NOT mark items absent when the mount is missing
+    try scanner.scanLibraryFiles(&db, allocator, testing.io);
+    try testing.expectEqual(@as(usize, 1), storage.countMovies());
+    try testing.expectEqual(@as(usize, 1), storage.countShows());
+    try testing.expectEqual(@as(usize, 1), storage.countEpisodes());
+
+    try scanner.scanLibraryById(&db, allocator, testing.io, mov_lib.id);
+    try scanner.scanLibraryById(&db, allocator, testing.io, show_lib.id);
+    try testing.expectEqual(@as(usize, 1), storage.countMovies());
+    try testing.expectEqual(@as(usize, 1), storage.countShows());
+    try testing.expectEqual(@as(usize, 1), storage.countEpisodes());
+}

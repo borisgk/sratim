@@ -7,7 +7,7 @@ const MkvLacingType = types.MkvLacingType;
 
 pub const BlockReader = struct {
     file_reader: *std.Io.Reader,
-    current_cluster_timecode_ms: u64 = 0,
+    current_cluster_timecode_ticks: u64 = 0,
     timecode_scale_ns: u64 = 1_000_000, // Default 1ms
     queue: [64]MkvBlock = undefined,
     queue_head: usize = 0,
@@ -19,7 +19,7 @@ pub const BlockReader = struct {
     pub fn init(file_reader: *std.Io.Reader, timecode_scale_ns: u64) BlockReader {
         return .{
             .file_reader = file_reader,
-            .timecode_scale_ns = timecode_scale_ns,
+            .timecode_scale_ns = if (timecode_scale_ns > 0) timecode_scale_ns else 1_000_000,
             .queue_head = 0,
             .queue_tail = 0,
         };
@@ -53,7 +53,7 @@ pub const BlockReader = struct {
             } else if (elem.id == ebml.ID_CLUSTER_TIMESTAMP) {
                 const tc = try ebml.readUint(r, elem.size);
                 current_pos.* += elem.size;
-                self.current_cluster_timecode_ms = (tc * self.timecode_scale_ns) / 1_000_000;
+                self.current_cluster_timecode_ticks = tc;
             } else if (elem.id == ebml.ID_SIMPLE_BLOCK) {
                 return try self.parseBlockPayload(r, elem.size, current_pos, true);
             } else if (elem.id == ebml.ID_BLOCK_GROUP) {
@@ -118,6 +118,15 @@ pub const BlockReader = struct {
         current_pos: *u64,
         is_simple_block: bool,
     ) !?MkvBlock {
+        if (block_size == ebml.UNKNOWN_SIZE or block_size < 4 or block_size > 64 * 1024 * 1024) {
+            if (block_size != ebml.UNKNOWN_SIZE and block_size < 4) {
+                try ebml.skipBytes(r, block_size);
+                current_pos.* += block_size;
+                return null;
+            }
+            return error.InvalidBlockSize;
+        }
+
         var bytes_consumed: u64 = 0;
 
         // 1. Read Track Number (EBML VINT)
@@ -126,12 +135,23 @@ pub const BlockReader = struct {
         bytes_consumed += 1;
 
         const first_byte = first_byte_buf[0];
-        if (first_byte == 0) return null;
+        if (first_byte == 0) {
+            try ebml.skipBytes(r, block_size - bytes_consumed);
+            current_pos.* += block_size;
+            return null;
+        }
 
         var num_bytes: usize = 1;
         var mask: u8 = 0x80;
         while ((first_byte & mask) == 0 and num_bytes <= 8) : (mask >>= 1) {
             num_bytes += 1;
+        }
+        if (num_bytes > 8 or mask == 0 or bytes_consumed + (num_bytes - 1) + 3 > block_size) {
+            if (bytes_consumed <= block_size) {
+                try ebml.skipBytes(r, block_size - bytes_consumed);
+                current_pos.* += block_size;
+            }
+            return null;
         }
 
         var track_num: u64 = first_byte & (mask - 1);
@@ -145,7 +165,7 @@ pub const BlockReader = struct {
             }
         }
 
-        // 2. Read Timecode (signed 16-bit relative to cluster timecode)
+        // 2. Read Timecode (signed 16-bit relative to cluster timecode in TimestampScale ticks)
         var tc_buf: [2]u8 = undefined;
         try r.readSliceAll(&tc_buf);
         bytes_consumed += 2;
@@ -163,9 +183,10 @@ pub const BlockReader = struct {
         const lacing_bits: u2 = @intCast((flags >> 1) & 0x03);
         const lacing: MkvLacingType = @fromBackingInt(@intCast(lacing_bits));
 
-        const pts_calc = @as(i64, @intCast(self.current_cluster_timecode_ms)) + @as(i64, rel_tc);
-        const pts_ms: u64 = if (pts_calc >= 0) @intCast(pts_calc) else 0;
-        const pts_sec = @as(f64, @floatFromInt(pts_ms)) / 1000.0;
+        const total_ticks: i128 = @as(i128, self.current_cluster_timecode_ticks) + @as(i128, rel_tc);
+        const pts_ns: u128 = if (total_ticks > 0) @intCast(total_ticks * @as(i128, self.timecode_scale_ns)) else 0;
+        const pts_ms: u64 = std.math.cast(u64, pts_ns / 1_000_000) orelse std.math.maxInt(u64);
+        const pts_sec = @as(f64, @floatFromInt(pts_ns)) / 1_000_000_000.0;
 
         const payload_offset = current_pos.* + bytes_consumed;
         const payload_size: u32 = if (block_size >= bytes_consumed)
@@ -232,11 +253,13 @@ pub const BlockReader = struct {
             try r.readSliceAll(&fv_byte_buf);
             bytes_consumed += 1;
             const fv_byte = fv_byte_buf[0];
+            if (fv_byte == 0) return error.InvalidEbmlVint;
             var fv_len: usize = 1;
             var fv_mask: u8 = 0x80;
             while ((fv_byte & fv_mask) == 0 and fv_len <= 8) : (fv_mask >>= 1) {
                 fv_len += 1;
             }
+            if (fv_len > 8 or fv_mask == 0) return error.InvalidEbmlVint;
             var f0_size: u64 = fv_byte & (fv_mask - 1);
             if (fv_len > 1) {
                 var fv_rest: [7]u8 = undefined;
@@ -247,8 +270,9 @@ pub const BlockReader = struct {
                     f0_size = (f0_size << 8) | fv_rest[k];
                 }
             }
+            if (f0_size > payload_size) return error.InvalidLacingFrameSize;
             frame_sizes[0] = @intCast(f0_size);
-            var sum_prev: u32 = frame_sizes[0];
+            var sum_prev: u64 = frame_sizes[0];
 
             // Remaining frames 1..num_frames-2: signed difference EBML VINT
             for (1..num_frames - 1) |i| {
@@ -256,11 +280,13 @@ pub const BlockReader = struct {
                 try r.readSliceAll(&diff_byte_buf);
                 bytes_consumed += 1;
                 const d_byte = diff_byte_buf[0];
+                if (d_byte == 0) return error.InvalidEbmlVint;
                 var d_len: usize = 1;
                 var d_mask: u8 = 0x80;
                 while ((d_byte & d_mask) == 0 and d_len <= 8) : (d_mask >>= 1) {
                     d_len += 1;
                 }
+                if (d_len > 8 or d_mask == 0) return error.InvalidEbmlVint;
                 var diff_vint: u64 = d_byte & (d_mask - 1);
                 if (d_len > 1) {
                     var d_rest: [7]u8 = undefined;
@@ -274,14 +300,21 @@ pub const BlockReader = struct {
                 const bias: u64 = (@as(u64, 1) << @intCast(7 * d_len - 1)) - 1;
                 const delta: i64 = @as(i64, @intCast(diff_vint)) - @as(i64, @intCast(bias));
                 const next_size: i64 = @as(i64, @intCast(frame_sizes[i - 1])) + delta;
-                frame_sizes[i] = @intCast(@max(0, next_size));
+                if (next_size < 0 or next_size > @as(i64, @intCast(payload_size))) return error.InvalidLacingFrameSize;
+                frame_sizes[i] = @intCast(next_size);
                 sum_prev += frame_sizes[i];
             }
             const lacing_header_len = bytes_consumed - lacing_header_start;
-            const total_frames_data_len = payload_size - @as(u32, @intCast(lacing_header_len));
-            frame_sizes[num_frames - 1] = if (total_frames_data_len >= sum_prev) total_frames_data_len - sum_prev else 0;
+            if (lacing_header_len > payload_size) return error.InvalidLacingFrameSize;
+            const total_frames_data_len: u64 = payload_size - lacing_header_len;
+            frame_sizes[num_frames - 1] = if (total_frames_data_len >= sum_prev) @intCast(total_frames_data_len - sum_prev) else 0;
         }
 
+        if (bytes_consumed > block_size) return error.InvalidBlockSize;
+        if (self.queue_tail + num_frames > self.queue.len) {
+            self.queue_head = 0;
+            self.queue_tail = 0;
+        }
         const spf: u64 = if (track_num == self.audio_track_num) self.audio_samples_per_frame else 1024;
         const sr: u64 = if (track_num == self.audio_track_num) self.audio_sample_rate else 48000;
         const spf_f: f64 = @floatFromInt(spf);

@@ -237,8 +237,7 @@ fn getMatroskaMediaInfoFromReader(
         if (elem.id == ebml.ID_INFO) {
             var info_rem = elem.size;
             while (info_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                info_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &info_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > info_rem) break;
 
                 if (sub.id == ebml.ID_TIMESTAMP_SCALE) {
@@ -248,15 +247,15 @@ fn getMatroskaMediaInfoFromReader(
                     const dur_raw = try ebml.readFloat(r, sub.size);
                     duration_sec = (dur_raw * timestamp_scale) / 1_000_000_000.0;
                 } else {
+                    if (sub.size == ebml.UNKNOWN_SIZE) break;
                     try ebml.skipBytes(r, sub.size);
                 }
-                if (sub.size != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
+                if (sub.size != ebml.UNKNOWN_SIZE and info_rem != ebml.UNKNOWN_SIZE) info_rem -= sub.size;
             }
         } else if (elem.id == ebml.ID_TRACKS) {
             var tracks_rem = elem.size;
             while (tracks_rem > 0) {
-                const sub = (try ebml.readElementHeader(r)) orelse break;
-                tracks_rem -= sub.header_size;
+                const sub = (try ebml.readChildElementHeader(r, &tracks_rem)) orelse break;
                 if (sub.size != ebml.UNKNOWN_SIZE and sub.size > tracks_rem) break;
 
                 if (sub.id == ebml.ID_TRACK_ENTRY) {
@@ -276,52 +275,59 @@ fn getMatroskaMediaInfoFromReader(
                     var video_height: u32 = 0;
 
                     while (entry_rem > 0) {
-                        const trk_child = (try ebml.readElementHeader(r)) orelse break;
-                        entry_rem -= trk_child.header_size;
+                        const trk_child = (try ebml.readChildElementHeader(r, &entry_rem)) orelse break;
                         if (trk_child.size != ebml.UNKNOWN_SIZE and trk_child.size > entry_rem) break;
 
                         if (trk_child.id == ebml.ID_TRACK_TYPE) {
                             t_type = try ebml.readUint(r, trk_child.size);
                         } else if (trk_child.id == ebml.ID_CODEC_ID) {
-                            codec_id_str = try ebml.readString(allocator, r, trk_child.size);
+                            const new_cid = try ebml.readString(allocator, r, trk_child.size);
+                            if (codec_id_str) |old| allocator.free(old);
+                            codec_id_str = new_cid;
                         } else if (trk_child.id == ebml.ID_CODEC_PRIVATE and trk_child.size > 0 and trk_child.size <= 4096) {
                             const cp = try allocator.alloc(u8, @intCast(trk_child.size));
+                            errdefer allocator.free(cp);
                             try r.readSliceAll(cp);
                             if (codec_private_buf) |old| allocator.free(old);
                             codec_private_buf = cp;
                         } else if (trk_child.id == ebml.ID_NAME) {
-                            name_str = try ebml.readString(allocator, r, trk_child.size);
+                            const new_name = try ebml.readString(allocator, r, trk_child.size);
+                            if (name_str) |old| allocator.free(old);
+                            name_str = new_name;
                         } else if (trk_child.id == ebml.ID_LANGUAGE) {
                             if (lang_str == null) {
                                 lang_str = try ebml.readString(allocator, r, trk_child.size);
                             } else {
+                                if (trk_child.size == ebml.UNKNOWN_SIZE) break;
                                 try ebml.skipBytes(r, trk_child.size);
                             }
                         } else if (trk_child.id == ebml.ID_LANGUAGE_IETF) {
+                            const new_lang = try ebml.readString(allocator, r, trk_child.size);
                             if (lang_str) |old| allocator.free(old);
-                            lang_str = try ebml.readString(allocator, r, trk_child.size);
+                            lang_str = new_lang;
                         } else if (trk_child.id == ebml.ID_FLAG_FORCED) {
                             flag_forced = try ebml.readUint(r, trk_child.size);
                         } else if (trk_child.id == ebml.ID_VIDEO) {
                             var v_rem = trk_child.size;
                             while (v_rem > 0) {
-                                const v_child = (try ebml.readElementHeader(r)) orelse break;
-                                v_rem -= v_child.header_size;
+                                const v_child = (try ebml.readChildElementHeader(r, &v_rem)) orelse break;
                                 if (v_child.size != ebml.UNKNOWN_SIZE and v_child.size > v_rem) break;
 
                                 if (v_child.id == ebml.ID_PIXEL_WIDTH) {
-                                    video_width = @intCast(try ebml.readUint(r, v_child.size));
+                                    video_width = std.math.cast(u32, try ebml.readUint(r, v_child.size)) orelse 0;
                                 } else if (v_child.id == ebml.ID_PIXEL_HEIGHT) {
-                                    video_height = @intCast(try ebml.readUint(r, v_child.size));
+                                    video_height = std.math.cast(u32, try ebml.readUint(r, v_child.size)) orelse 0;
                                 } else {
+                                    if (v_child.size == ebml.UNKNOWN_SIZE) break;
                                     try ebml.skipBytes(r, v_child.size);
                                 }
-                                if (v_child.size != ebml.UNKNOWN_SIZE) v_rem -= v_child.size;
+                                if (v_child.size != ebml.UNKNOWN_SIZE and v_rem != ebml.UNKNOWN_SIZE) v_rem -= v_child.size;
                             }
                         } else {
+                            if (trk_child.size == ebml.UNKNOWN_SIZE) break;
                             try ebml.skipBytes(r, trk_child.size);
                         }
-                        if (trk_child.size != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
+                        if (trk_child.size != ebml.UNKNOWN_SIZE and entry_rem != ebml.UNKNOWN_SIZE) entry_rem -= trk_child.size;
                     }
 
                     if (t_type) |tt| {

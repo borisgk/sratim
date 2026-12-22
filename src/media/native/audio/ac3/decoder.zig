@@ -283,6 +283,7 @@ pub const Ac3Decoder = struct {
     lfsr_state: u32 = 1,
 
     chincpl: u8 = 0,
+    phsflginu: bool = false,
     cplbegf: usize = 0,
     cplendf: usize = 0,
     cplstrtbnd: usize = 0,
@@ -308,6 +309,11 @@ pub const Ac3Decoder = struct {
     cpl_bap: [256]i8 = @splat(0),
     fbw_bap: [5][256]i8 = @splat(@splat(0)),
     lfe_bap: [256]i8 = @splat(0),
+
+    cpl_deltbae: u2 = tables.DELTA_BIT_NONE,
+    ch_deltbae: [5]u2 = @splat(tables.DELTA_BIT_NONE),
+    cpl_deltba: [50]i8 = @splat(0),
+    fbw_deltba: [5][50]i8 = @splat(@splat(0)),
     rematflg: u32 = 0,
 
     pub fn init() Ac3Decoder {
@@ -395,7 +401,11 @@ pub const Ac3Decoder = struct {
                     for (0..nfchans) |i| {
                         if ((try reader.readBit()) == 1) self.chincpl |= @as(u8, 1) << @intCast(i);
                     }
-                    if (self.acmod == 2) _ = try reader.readBit(); // phsflginu
+                    if (self.acmod == 2) {
+                        self.phsflginu = (try reader.readBit()) == 1;
+                    } else {
+                        self.phsflginu = false;
+                    }
                     self.cplbegf = try reader.readBits(usize, 4);
                     self.cplendf = try reader.readBits(usize, 4);
                     if (self.cplendf + 3 < self.cplbegf) return error.InvalidBitstream;
@@ -417,13 +427,16 @@ pub const Ac3Decoder = struct {
                     }
                 } else {
                     self.chincpl = 0;
+                    self.phsflginu = false;
                 }
             }
 
             if (self.chincpl != 0) {
+                var cplcoe_any = false;
                 for (0..nfchans) |i| {
                     if (((self.chincpl >> @intCast(i)) & 1) != 0) {
                         if ((try reader.readBit()) == 1) {
+                            cplcoe_any = true;
                             const mstrcplco = 3 * (try reader.readBits(usize, 2));
                             for (0..self.ncplbnd) |b| {
                                 const cplcoexp = try reader.readBits(usize, 4);
@@ -436,6 +449,13 @@ pub const Ac3Decoder = struct {
                                 const sf_idx = cplcoexp + mstrcplco;
                                 self.cplco[i][b] = @as(f32, @floatFromInt(cplcomant)) * (if (sf_idx < tables.SCALE_FACTOR.len) tables.SCALE_FACTOR[sf_idx] else 0.0);
                             }
+                        }
+                    }
+                }
+                if (self.acmod == 2 and self.phsflginu and cplcoe_any) {
+                    for (0..self.ncplbnd) |b| {
+                        if ((try reader.readBit()) == 1) {
+                            self.cplco[1][b] = -self.cplco[1][b];
                         }
                     }
                 }
@@ -466,7 +486,14 @@ pub const Ac3Decoder = struct {
                         self.endmant[i] = self.cplstrtmant;
                     } else {
                         const chbwcod = try reader.readBits(usize, 6);
+                        if (chbwcod > 60) return error.InvalidBitstream;
                         self.endmant[i] = chbwcod * 3 + 73;
+                    }
+                } else {
+                    if (((self.chincpl >> @intCast(i)) & 1) != 0) {
+                        self.endmant[i] = self.cplstrtmant;
+                    } else if (self.endmant[i] == 0) {
+                        self.endmant[i] = 253;
                     }
                 }
             }
@@ -522,33 +549,36 @@ pub const Ac3Decoder = struct {
                 do_bit_alloc |= 64;
             }
 
-            if ((try reader.readBit()) == 1) { // deltbaie
+            if ((try reader.readBit()) == 1) { // deltbaie (AUD-17)
                 do_bit_alloc = 0xFF;
-                var cpl_deltbae: u2 = tables.DELTA_BIT_NONE;
-                if (self.chincpl != 0) cpl_deltbae = try reader.readBits(u2, 2);
-                var ch_deltbae: [5]u2 = @splat(tables.DELTA_BIT_NONE);
-                for (0..nfchans) |i| {
-                    ch_deltbae[i] = try reader.readBits(u2, 2);
-                }
-                if (self.chincpl != 0 and cpl_deltbae == tables.DELTA_BIT_NEW) {
-                    var dummy_deltba: [50]i8 = undefined;
-                    try parseDeltba(&reader, &dummy_deltba);
+                if (self.chincpl != 0) {
+                    self.cpl_deltbae = try reader.readBits(u2, 2);
+                } else {
+                    self.cpl_deltbae = tables.DELTA_BIT_NONE;
                 }
                 for (0..nfchans) |i| {
-                    if (ch_deltbae[i] == tables.DELTA_BIT_NEW) {
-                        var dummy_deltba: [50]i8 = undefined;
-                        try parseDeltba(&reader, &dummy_deltba);
+                    self.ch_deltbae[i] = try reader.readBits(u2, 2);
+                }
+                if (self.chincpl != 0 and self.cpl_deltbae == tables.DELTA_BIT_NEW) {
+                    try parseDeltba(&reader, &self.cpl_deltba);
+                }
+                for (0..nfchans) |i| {
+                    if (self.ch_deltbae[i] == tables.DELTA_BIT_NEW) {
+                        try parseDeltba(&reader, &self.fbw_deltba[i]);
                     }
                 }
+            } else if (blk == 0) {
+                self.cpl_deltbae = tables.DELTA_BIT_NONE;
+                for (0..nfchans) |i| self.ch_deltbae[i] = tables.DELTA_BIT_NONE;
             }
 
             if (do_bit_alloc != 0) {
                 if (self.chincpl != 0 and (do_bit_alloc & 64) != 0) {
-                    bitAllocate(fscod, 0, self.bai, self.csnroffst, self.cpl_bai, tables.DELTA_BIT_NONE, &tables.ZERO_DELTBA, self.cplstrtbnd, self.cplstrtmant, self.cplendmant, self.cplfleak << 8, self.cplsleak << 8, &self.cpl_exp, &self.cpl_bap);
+                    bitAllocate(fscod, 0, self.bai, self.csnroffst, self.cpl_bai, @intCast(self.cpl_deltbae), &self.cpl_deltba, self.cplstrtbnd, self.cplstrtmant, self.cplendmant, self.cplfleak << 8, self.cplsleak << 8, &self.cpl_exp, &self.cpl_bap);
                 }
                 for (0..nfchans) |i| {
-                    if ((do_bit_alloc & (@as(u32, 1) << @intCast(i))) != 0) {
-                        bitAllocate(fscod, 0, self.bai, self.csnroffst, self.fbw_bai[i], tables.DELTA_BIT_NONE, &tables.ZERO_DELTBA, 0, 0, self.endmant[i], 0, 0, &self.fbw_exp[i], &self.fbw_bap[i]);
+                    if ((do_bit_alloc & (@as(u32, 1) << @intCast(i))) != 0 and self.endmant[i] > 0) {
+                        bitAllocate(fscod, 0, self.bai, self.csnroffst, self.fbw_bai[i], @intCast(self.ch_deltbae[i]), &self.fbw_deltba[i], 0, 0, self.endmant[i], 0, 0, &self.fbw_exp[i], &self.fbw_bap[i]);
                     }
                 }
                 if (self.lfeon == 1 and (do_bit_alloc & 32) != 0) {

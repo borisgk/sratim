@@ -115,7 +115,7 @@ pub fn parseHeader(reader: *BitReader) !FrameHeader {
 
     const crc_present = (try reader.readBit()) != 0;
     const npcmblocks = (@as(u32, try reader.readBits(u7, 7)) + 1);
-    if ((npcmblocks & 7) != 0) {
+    if (npcmblocks < 8 or npcmblocks > 64 or (npcmblocks & 7) != 0) {
         return error.InvalidPcmBlocks;
     }
 
@@ -182,11 +182,18 @@ pub fn parseHeader(reader: *BitReader) !FrameHeader {
     var subband_vq_start: [8]u8 = @splat(0);
     for (0..nchannels) |ch| {
         subband_vq_start[ch] = @as(u8, try reader.readBits(u5, 5)) + 1;
+        if (subband_vq_start[ch] > nsubbands[ch]) return error.InvalidSubbandVqStart;
     }
 
     var joint_intensity_index: [8]u8 = @splat(0);
     for (0..nchannels) |ch| {
         joint_intensity_index[ch] = @intCast(try reader.readBits(u3, 3));
+        if (joint_intensity_index[ch] != 0) {
+            const src_ch = joint_intensity_index[ch] - 1;
+            if (src_ch >= nchannels or src_ch == ch or nsubbands[ch] > nsubbands[src_ch]) {
+                return error.InvalidJointIntensityIndex;
+            }
+        }
     }
 
     var transition_mode_sel: [8]u2 = @splat(0);

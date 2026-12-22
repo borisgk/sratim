@@ -2,6 +2,7 @@ const std = @import("std");
 const main = @import("../../main.zig");
 const config_mod = @import("../../config.zig");
 const tmdb_client = @import("../../media/tmdb/client.zig");
+const utils = @import("../utils.zig");
 pub const global_css: []const u8 = @embedFile("../style.css");
 pub const favicon_ico = @embedFile("../favicon.ico");
 pub const font_inter = @embedFile("../fonts/inter.woff2");
@@ -121,14 +122,8 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
         defer allocator.free(decoded);
         const rel_path = std.Uri.percentDecodeInPlace(decoded);
 
-        // Disallow path traversal, absolute paths, backslashes, and null bytes
-        if (rel_path.len == 0 or
-            rel_path[0] == '/' or
-            rel_path[0] == '\\' or
-            std.mem.indexOf(u8, rel_path, "..") != null or
-            std.mem.indexOfScalar(u8, rel_path, '\\') != null or
-            std.mem.indexOfScalar(u8, rel_path, 0) != null)
-        {
+        // Strictly validate "{category}/{size}/{filename}" (no traversal, query/fragment, or arbitrary dirs)
+        if (!utils.isValidTmdbCacheRelPath(rel_path)) {
             try request.respond("Invalid path", .{ .status = .bad_request });
             return true;
         }
@@ -164,12 +159,12 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
                     var res = response;
                     defer res.deinit();
 
-                    if (res.status.isSuccess() and res.body != null) {
+                    if (res.status.isSuccess() and res.body != null and res.body.?.len > 0) {
                         const body = res.body.?;
                         if (std.mem.lastIndexOfScalar(u8, file_path, '/')) |last_slash| {
                             main.app_dir.createDirPath(io, file_path[0..last_slash]) catch {};
                         }
-                        main.app_dir.writeFile(io, .{ .sub_path = file_path, .data = body }) catch {};
+                        utils.writeFileAtomic(main.app_dir, io, allocator, file_path, body) catch {};
 
                         try request.respond(body, .{
                             .status = .ok,

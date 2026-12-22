@@ -76,9 +76,17 @@ pub fn createUser(database: *db_mod.Database, io: std.Io, username: []const u8, 
 
 /// Verifies a password against the stored hash for a given username.
 pub fn verifyPassword(database: *db_mod.Database, allocator: std.mem.Allocator, username: []const u8, password: []const u8) !bool {
-    _ = allocator;
     const cat = database.catalog orelse return error.CatalogNotConfigured;
-    const user = cat.getUser(username) orelse return false;
+    const maybe_user = try cat.getUser(allocator, username);
+    if (maybe_user == null) {
+        // Perform dummy PBKDF2 derivation to mitigate username-enumeration timing side-channel
+        const dummy_salt: [SALT_LEN]u8 = @splat(0x5a);
+        var dummy_key: [KEY_LEN]u8 = undefined;
+        pbkdf2(&dummy_key, password, &dummy_salt, PBKDF2_ROUNDS, HmacSha256) catch {};
+        return false;
+    }
+    var user = maybe_user.?;
+    defer user.deinit(allocator);
 
     const salt = hexToBytes(SALT_LEN, user.salt) orelse return false;
 
@@ -95,10 +103,7 @@ pub fn verifyPassword(database: *db_mod.Database, allocator: std.mem.Allocator, 
 /// Returns whether the given username is an admin.
 pub fn isAdmin(database: *db_mod.Database, username: []const u8) !bool {
     const cat = database.catalog orelse return error.CatalogNotConfigured;
-    if (cat.getUser(username)) |u| {
-        return u.is_admin;
-    }
-    return false;
+    return cat.isUserAdmin(username);
 }
 
 /// Ensures at least one admin user exists. Creates a default admin/admin if the table is empty.

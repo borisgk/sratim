@@ -82,6 +82,8 @@ pub fn bitAllocateDirectWithTab(
     var fastleak = fastleak_init;
     var slowleak = slowleak_init;
 
+    if (end <= start) return;
+
     var i = bndstart;
     var j = start;
 

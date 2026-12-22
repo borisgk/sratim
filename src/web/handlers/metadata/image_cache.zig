@@ -3,6 +3,7 @@ const config_mod = @import("../../../config.zig");
 const tmdb = @import("../../../media/tmdb.zig");
 const tmdb_client = @import("../../../media/tmdb/client.zig");
 const main = @import("../../../main.zig");
+const utils = @import("../../utils.zig");
 
 pub fn handleApiImageCache(
     request: *std.http.Server.Request,
@@ -42,11 +43,18 @@ pub fn handleApiImageCache(
 
     // If it's a direct profile filename without directories (e.g. "abc.jpg")
     if (std.mem.indexOfScalar(u8, clean, '/') == null) {
+        if (!utils.isValidTmdbFilename(clean)) {
+            request.respond("Invalid path", .{ .status = .bad_request }) catch return;
+            return;
+        }
         const p = try std.fmt.allocPrint(allocator, "/{s}", .{clean});
         defer allocator.free(p);
         tmdb.downloadProfileImage(allocator, io, p, config.tmdb_proxy) catch |err| {
             std.debug.print("handleApiImageCache downloadProfileImage error: {}\n", .{err});
         };
+    } else if (!utils.isValidTmdbCacheRelPath(clean)) {
+        request.respond("Invalid path", .{ .status = .bad_request }) catch return;
+        return;
     } else if (std.mem.startsWith(u8, clean, "profiles/w185/")) {
         const p = clean["profiles/w185".len..];
         tmdb.downloadProfileImage(allocator, io, p, config.tmdb_proxy) catch |err| {
@@ -72,11 +80,11 @@ pub fn handleApiImageCache(
                     if (client.get(tmdb_url, .{})) |response| {
                         var res = response;
                         defer res.deinit();
-                        if (res.status.isSuccess() and res.body != null) {
+                        if (res.status.isSuccess() and res.body != null and res.body.?.len > 0) {
                             if (std.mem.lastIndexOfScalar(u8, dest_file, '/')) |last_slash| {
                                 main.app_dir.createDirPath(io, dest_file[0..last_slash]) catch {};
                             }
-                            main.app_dir.writeFile(io, .{ .sub_path = dest_file, .data = res.body.? }) catch {};
+                            utils.writeFileAtomic(main.app_dir, io, allocator, dest_file, res.body.?) catch {};
                         }
                     } else |_| {}
                 } else |_| {}

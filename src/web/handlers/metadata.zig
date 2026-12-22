@@ -24,12 +24,15 @@ pub fn handleApiMetadataSearch(request: *std.http.Server.Request, allocator: std
     }
 
     var query: []const u8 = "";
+    var media_type: []const u8 = "movie";
     if (std.mem.indexOf(u8, request.head.target, "?")) |q_idx| {
         const params = request.head.target[q_idx + 1 ..];
         var it = std.mem.splitScalar(u8, params, '&');
         while (it.next()) |param| {
             if (std.mem.startsWith(u8, param, "query=")) {
                 query = param[6..];
+            } else if (std.mem.startsWith(u8, param, "type=")) {
+                media_type = param[5..];
             }
         }
     }
@@ -48,17 +51,26 @@ pub fn handleApiMetadataSearch(request: *std.http.Server.Request, allocator: std
     defer allocator.free(parsed_name.clean);
     defer if (parsed_name.year) |y| allocator.free(y);
 
-    var response_parsed = tmdb.searchMovie(allocator, io, parsed_name.clean, parsed_name.year, token, config.tmdb_proxy) catch |err| {
-        std.debug.print("TMDB Search error: {}\n", .{err});
-        request.respond("TMDB API request failed", .{ .status = .internal_server_error }) catch return;
-        return;
-    };
-    defer response_parsed.deinit();
-
-    // Stringify the results array
     var response_allocating = std.Io.Writer.Allocating.init(allocator);
     defer response_allocating.deinit();
-    try std.json.Stringify.value(response_parsed.value.results, .{}, &response_allocating.writer);
+
+    if (std.mem.eql(u8, media_type, "show") or std.mem.eql(u8, media_type, "tv")) {
+        var response_parsed = tmdb.searchShow(allocator, io, parsed_name.clean, parsed_name.year, token, config.tmdb_proxy) catch |err| {
+            std.debug.print("TMDB TV Search error: {}\n", .{err});
+            request.respond("TMDB API request failed", .{ .status = .internal_server_error }) catch return;
+            return;
+        };
+        defer response_parsed.deinit();
+        try std.json.Stringify.value(response_parsed.value.results, .{}, &response_allocating.writer);
+    } else {
+        var response_parsed = tmdb.searchMovie(allocator, io, parsed_name.clean, parsed_name.year, token, config.tmdb_proxy) catch |err| {
+            std.debug.print("TMDB Search error: {}\n", .{err});
+            request.respond("TMDB API request failed", .{ .status = .internal_server_error }) catch return;
+            return;
+        };
+        defer response_parsed.deinit();
+        try std.json.Stringify.value(response_parsed.value.results, .{}, &response_allocating.writer);
+    }
 
     request.respond(response_allocating.written(), .{
         .status = .ok,
@@ -96,8 +108,25 @@ pub fn handleApiMetadataLink(request: *std.http.Server.Request, allocator: std.m
 
     const payload = parsed.value;
 
+    // Validate user-supplied TMDb image paths against traversal/URL injection (MED-01)
+    if (payload.poster_path) |p| {
+        if (p.len > 0 and !tmdb.images.isValidTmdbImagePath(p)) {
+            request.respond("Invalid poster_path", .{ .status = .bad_request }) catch return;
+            return;
+        }
+    }
+    if (payload.backdrop_path) |b| {
+        if (b.len > 0 and !tmdb.images.isValidTmdbImagePath(b)) {
+            request.respond("Invalid backdrop_path", .{ .status = .bad_request }) catch return;
+            return;
+        }
+    }
+
+    const poster_path = if (payload.poster_path) |p| (if (p.len > 0) p else null) else null;
+    const backdrop_path = if (payload.backdrop_path) |b| (if (b.len > 0) b else null) else null;
+
     // Download images locally before saving metadata
-    tmdb.downloadImages(allocator, io, payload.poster_path, payload.backdrop_path, config.tmdb_proxy) catch |err| {
+    tmdb.downloadImages(allocator, io, poster_path, backdrop_path, config.tmdb_proxy) catch |err| {
         std.debug.print("Failed to download images: {}\n", .{err});
     };
 
@@ -107,8 +136,8 @@ pub fn handleApiMetadataLink(request: *std.http.Server.Request, allocator: std.m
         payload.tmdb_id,
         payload.title,
         payload.overview,
-        payload.poster_path,
-        payload.backdrop_path,
+        poster_path,
+        backdrop_path,
         payload.release_date,
     );
 

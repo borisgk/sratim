@@ -35,10 +35,29 @@ pub const fetchEpisode = episodes.fetchEpisode;
 pub const downloadImages = images.downloadImages;
 pub const downloadProfileImage = images.downloadProfileImage;
 
+fn trimCleanTitleEnd(raw_name: []const u8, idx: usize) []const u8 {
+    var name_end = idx;
+    while (name_end > 0) {
+        const last_char = raw_name[name_end - 1];
+        if (last_char == ' ' or last_char == '.' or last_char == '(' or last_char == '[' or last_char == '-' or last_char == '_') {
+            name_end -= 1;
+        } else {
+            break;
+        }
+    }
+    return std.mem.trim(u8, raw_name[0..name_end], " \t\r\n.-_");
+}
+
 pub fn parseYearAndCleanName(allocator: std.mem.Allocator, raw_name: []const u8) !struct { clean: []const u8, year: ?[]const u8 } {
-    var year_idx: ?usize = null;
+    var bracketed_year_idx: ?usize = null;
+    var plain_year_idx: ?usize = null;
+
     var i: usize = 0;
     while (i + 4 <= raw_name.len) : (i += 1) {
+        const prev_is_digit = i > 0 and std.ascii.isDigit(raw_name[i - 1]);
+        const next_is_digit = (i + 4 < raw_name.len) and std.ascii.isDigit(raw_name[i + 4]);
+        if (prev_is_digit or next_is_digit) continue;
+
         const slice = raw_name[i .. i + 4];
         var is_digit = true;
         for (slice) |c_val| {
@@ -47,28 +66,33 @@ pub fn parseYearAndCleanName(allocator: std.mem.Allocator, raw_name: []const u8)
                 break;
             }
         }
-        if (is_digit) {
-            const year_val = try std.fmt.parseInt(u32, slice, 10);
-            if (year_val >= 1800 and year_val <= 2100) {
-                year_idx = i;
-                break;
-            }
+        if (!is_digit) continue;
+
+        const year_val = std.fmt.parseInt(u32, slice, 10) catch continue;
+        if (year_val < 1888 or year_val > 2099) continue;
+
+        // Never strip a year if doing so would leave an empty title (e.g. "1917" or "2001") (MED-19)
+        if (trimCleanTitleEnd(raw_name, i).len == 0) continue;
+
+        const is_bracketed = i > 0 and (i + 4 < raw_name.len) and
+            ((raw_name[i - 1] == '(' and raw_name[i + 4] == ')') or
+                (raw_name[i - 1] == '[' and raw_name[i + 4] == ']'));
+
+        if (is_bracketed) {
+            bracketed_year_idx = i;
+        } else {
+            plain_year_idx = i;
         }
     }
 
-    if (year_idx) |idx| {
-        var name_end = idx;
-        while (name_end > 0) {
-            const last_char = raw_name[name_end - 1];
-            if (last_char == ' ' or last_char == '.' or last_char == '(' or last_char == '[' or last_char == '-') {
-                name_end -= 1;
-            } else {
-                break;
-            }
-        }
+    // Prefer explicit parenthesized/bracketed release year (e.g. "Blade Runner 2049 (2017)"),
+    // otherwise take the last non-leading year token.
+    const year_idx = bracketed_year_idx orelse plain_year_idx;
 
-        const clean = std.mem.trim(u8, raw_name[0..name_end], " \t\r\n.-_");
+    if (year_idx) |idx| {
+        const clean = trimCleanTitleEnd(raw_name, idx);
         const clean_dupe = try allocator.dupe(u8, clean);
+        errdefer allocator.free(clean_dupe);
         std.mem.replaceScalar(u8, clean_dupe, '.', ' ');
         std.mem.replaceScalar(u8, clean_dupe, '_', ' ');
 

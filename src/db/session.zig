@@ -34,7 +34,7 @@ pub fn createSession(database: *db_mod.Database, allocator: std.mem.Allocator, i
     const expires = now + SESSION_DURATION_SECS;
 
     cat.cleanupExpiredSessions(now);
-    _ = try cat.createSession(&token_hex, username, is_admin, expires);
+    try cat.createSession(&token_hex, username, is_admin, expires);
     return try allocator.dupe(u8, &token_hex);
 }
 
@@ -42,7 +42,9 @@ pub fn createSession(database: *db_mod.Database, allocator: std.mem.Allocator, i
 pub fn getSession(database: *db_mod.Database, allocator: std.mem.Allocator, token: []const u8) !?SessionInfo {
     const cat = database.catalog orelse return error.CatalogNotConfigured;
 
-    if (cat.getSession(token)) |sess| {
+    if (try cat.getSession(allocator, token)) |sess_val| {
+        var sess = sess_val;
+        defer sess.deinit(allocator);
         const now = std.Io.Timestamp.now(cat.io, .real).toSeconds();
         if (sess.expires_at > now) {
             return SessionInfo{
@@ -58,6 +60,7 @@ pub fn getSession(database: *db_mod.Database, allocator: std.mem.Allocator, toke
 pub fn destroySession(database: *db_mod.Database, token: []const u8) !void {
     const cat = database.catalog orelse return error.CatalogNotConfigured;
     cat.deleteSession(token);
+    cat.snapshot() catch {};
 }
 
 /// Extracts the session token from the Cookie header of an HTTP request.
@@ -66,8 +69,9 @@ pub fn extractSessionToken(target: []const u8, headers: anytype) ?[]const u8 {
     var it = headers;
     while (it.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "cookie")) {
-            var cookie_it = std.mem.splitSequence(u8, header.value, "; ");
-            while (cookie_it.next()) |cookie| {
+            var cookie_it = std.mem.splitScalar(u8, header.value, ';');
+            while (cookie_it.next()) |raw_cookie| {
+                const cookie = std.mem.trim(u8, raw_cookie, " \t");
                 if (std.mem.startsWith(u8, cookie, "session=")) {
                     return cookie["session=".len..];
                 }

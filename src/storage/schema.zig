@@ -37,16 +37,23 @@ pub const Library = struct {
     last_scanned_at: ?i64 = null,
 
     pub fn clone(self: Library, allocator: std.mem.Allocator) !Library {
+        const name = try allocator.dupe(u8, self.name);
+        errdefer allocator.free(name);
+        const path = try allocator.dupe(u8, self.path);
+        errdefer allocator.free(path);
+        const metadata_language = try allocator.dupe(u8, self.metadata_language);
+        errdefer allocator.free(metadata_language);
+        const ignore_patterns = if (self.ignore_patterns) |p| try allocator.dupe(u8, p) else null;
         return .{
             .id = self.id,
-            .name = try allocator.dupe(u8, self.name),
-            .path = try allocator.dupe(u8, self.path),
+            .name = name,
+            .path = path,
             .lib_type = self.lib_type,
             .is_enabled = self.is_enabled,
             .depth_limit = self.depth_limit,
             .scan_interval = self.scan_interval,
-            .metadata_language = try allocator.dupe(u8, self.metadata_language),
-            .ignore_patterns = if (self.ignore_patterns) |p| try allocator.dupe(u8, p) else null,
+            .metadata_language = metadata_language,
+            .ignore_patterns = ignore_patterns,
             .include_in_dashboard = self.include_in_dashboard,
             .created_at = self.created_at,
             .updated_at = self.updated_at,
@@ -80,22 +87,37 @@ pub const Movie = struct {
     audio_tracks_json: ?[]const u8 = null,
 
     pub fn clone(self: Movie, allocator: std.mem.Allocator) !Movie {
+        const file_path = try allocator.dupe(u8, self.file_path);
+        errdefer allocator.free(file_path);
+        const clean_name = try allocator.dupe(u8, self.clean_name);
+        errdefer allocator.free(clean_name);
+        const title = if (self.title) |t| try allocator.dupe(u8, t) else null;
+        errdefer if (title) |t| allocator.free(t);
+        const overview = if (self.overview) |o| try allocator.dupe(u8, o) else null;
+        errdefer if (overview) |o| allocator.free(o);
+        const poster_path = if (self.poster_path) |p| try allocator.dupe(u8, p) else null;
+        errdefer if (poster_path) |p| allocator.free(p);
+        const backdrop_path = if (self.backdrop_path) |b| try allocator.dupe(u8, b) else null;
+        errdefer if (backdrop_path) |b| allocator.free(b);
+        const release_date = if (self.release_date) |r| try allocator.dupe(u8, r) else null;
+        errdefer if (release_date) |r| allocator.free(r);
+        const audio_tracks_json = if (self.audio_tracks_json) |atj| try allocator.dupe(u8, atj) else null;
         return .{
             .id = self.id,
             .library_id = self.library_id,
-            .file_path = try allocator.dupe(u8, self.file_path),
-            .clean_name = try allocator.dupe(u8, self.clean_name),
+            .file_path = file_path,
+            .clean_name = clean_name,
             .is_present = self.is_present,
             .tmdb_id = self.tmdb_id,
-            .title = if (self.title) |t| try allocator.dupe(u8, t) else null,
-            .overview = if (self.overview) |o| try allocator.dupe(u8, o) else null,
-            .poster_path = if (self.poster_path) |p| try allocator.dupe(u8, p) else null,
-            .backdrop_path = if (self.backdrop_path) |b| try allocator.dupe(u8, b) else null,
-            .release_date = if (self.release_date) |r| try allocator.dupe(u8, r) else null,
+            .title = title,
+            .overview = overview,
+            .poster_path = poster_path,
+            .backdrop_path = backdrop_path,
+            .release_date = release_date,
             .file_size = self.file_size,
             .credits_fetched = self.credits_fetched,
             .duration_sec = self.duration_sec,
-            .audio_tracks_json = if (self.audio_tracks_json) |atj| try allocator.dupe(u8, atj) else null,
+            .audio_tracks_json = audio_tracks_json,
         };
     }
 
@@ -124,16 +146,25 @@ pub const Show = struct {
     credits_fetched: bool = false,
 
     pub fn clone(self: Show, allocator: std.mem.Allocator) !Show {
+        const path = try allocator.dupe(u8, self.path);
+        errdefer allocator.free(path);
+        const title = try allocator.dupe(u8, self.title);
+        errdefer allocator.free(title);
+        const overview = if (self.overview) |o| try allocator.dupe(u8, o) else null;
+        errdefer if (overview) |o| allocator.free(o);
+        const poster_path = if (self.poster_path) |p| try allocator.dupe(u8, p) else null;
+        errdefer if (poster_path) |p| allocator.free(p);
+        const backdrop_path = if (self.backdrop_path) |b| try allocator.dupe(u8, b) else null;
         return .{
             .id = self.id,
             .library_id = self.library_id,
-            .path = try allocator.dupe(u8, self.path),
-            .title = try allocator.dupe(u8, self.title),
+            .path = path,
+            .title = title,
             .is_present = self.is_present,
             .tmdb_id = self.tmdb_id,
-            .overview = if (self.overview) |o| try allocator.dupe(u8, o) else null,
-            .poster_path = if (self.poster_path) |p| try allocator.dupe(u8, p) else null,
-            .backdrop_path = if (self.backdrop_path) |b| try allocator.dupe(u8, b) else null,
+            .overview = overview,
+            .poster_path = poster_path,
+            .backdrop_path = backdrop_path,
             .credits_fetched = self.credits_fetched,
         };
     }
@@ -163,20 +194,29 @@ pub const Episode = struct {
     audio_tracks_json: ?[]const u8 = null,
 
     pub fn clone(self: Episode, allocator: std.mem.Allocator) !Episode {
+        const file_path = try allocator.dupe(u8, self.file_path);
+        errdefer allocator.free(file_path);
+        const title = if (self.title) |t| try allocator.dupe(u8, t) else null;
+        errdefer if (title) |t| allocator.free(t);
+        const overview = if (self.overview) |o| try allocator.dupe(u8, o) else null;
+        errdefer if (overview) |o| allocator.free(o);
+        const still_path = if (self.still_path) |s| try allocator.dupe(u8, s) else null;
+        errdefer if (still_path) |s| allocator.free(s);
+        const audio_tracks_json = if (self.audio_tracks_json) |atj| try allocator.dupe(u8, atj) else null;
         return .{
             .id = self.id,
             .show_id = self.show_id,
-            .file_path = try allocator.dupe(u8, self.file_path),
+            .file_path = file_path,
             .season = self.season,
             .episode = self.episode,
             .is_present = self.is_present,
             .tmdb_id = self.tmdb_id,
-            .title = if (self.title) |t| try allocator.dupe(u8, t) else null,
-            .overview = if (self.overview) |o| try allocator.dupe(u8, o) else null,
-            .still_path = if (self.still_path) |s| try allocator.dupe(u8, s) else null,
+            .title = title,
+            .overview = overview,
+            .still_path = still_path,
             .file_size = self.file_size,
             .duration_sec = self.duration_sec,
-            .audio_tracks_json = if (self.audio_tracks_json) |atj| try allocator.dupe(u8, atj) else null,
+            .audio_tracks_json = audio_tracks_json,
         };
     }
 
@@ -197,11 +237,16 @@ pub const User = struct {
     is_admin: bool = false,
 
     pub fn clone(self: User, allocator: std.mem.Allocator) !User {
+        const username = try allocator.dupe(u8, self.username);
+        errdefer allocator.free(username);
+        const password_hash = try allocator.dupe(u8, self.password_hash);
+        errdefer allocator.free(password_hash);
+        const salt = try allocator.dupe(u8, self.salt);
         return .{
             .id = self.id,
-            .username = try allocator.dupe(u8, self.username),
-            .password_hash = try allocator.dupe(u8, self.password_hash),
-            .salt = try allocator.dupe(u8, self.salt),
+            .username = username,
+            .password_hash = password_hash,
+            .salt = salt,
             .is_admin = self.is_admin,
         };
     }
@@ -221,9 +266,12 @@ pub const Session = struct {
     expires_at: i64 = 0,
 
     pub fn clone(self: Session, allocator: std.mem.Allocator) !Session {
+        const token = try allocator.dupe(u8, self.token);
+        errdefer allocator.free(token);
+        const username = try allocator.dupe(u8, self.username);
         return .{
-            .token = try allocator.dupe(u8, self.token),
-            .username = try allocator.dupe(u8, self.username),
+            .token = token,
+            .username = username,
             .is_admin = self.is_admin,
             .created_at = self.created_at,
             .expires_at = self.expires_at,
@@ -320,11 +368,14 @@ pub const PlaybackLog = struct {
     timestamp: i64,
 
     pub fn clone(self: PlaybackLog, allocator: std.mem.Allocator) !PlaybackLog {
+        const username = try allocator.dupe(u8, self.username);
+        errdefer allocator.free(username);
+        const event_type = try allocator.dupe(u8, self.event_type);
         return .{
             .id = self.id,
-            .username = try allocator.dupe(u8, self.username),
+            .username = username,
             .movie_id = self.movie_id,
-            .event_type = try allocator.dupe(u8, self.event_type),
+            .event_type = event_type,
             .position = self.position,
             .timestamp = self.timestamp,
         };
@@ -345,11 +396,14 @@ pub const EpisodePlaybackLog = struct {
     timestamp: i64,
 
     pub fn clone(self: EpisodePlaybackLog, allocator: std.mem.Allocator) !EpisodePlaybackLog {
+        const username = try allocator.dupe(u8, self.username);
+        errdefer allocator.free(username);
+        const event_type = try allocator.dupe(u8, self.event_type);
         return .{
             .id = self.id,
-            .username = try allocator.dupe(u8, self.username),
+            .username = username,
             .episode_id = self.episode_id,
-            .event_type = try allocator.dupe(u8, self.event_type),
+            .event_type = event_type,
             .position = self.position,
             .timestamp = self.timestamp,
         };
@@ -369,11 +423,16 @@ pub const LoginLog = struct {
     timestamp: i64,
 
     pub fn clone(self: LoginLog, allocator: std.mem.Allocator) !LoginLog {
+        const username = try allocator.dupe(u8, self.username);
+        errdefer allocator.free(username);
+        const status = try allocator.dupe(u8, self.status);
+        errdefer allocator.free(status);
+        const ip_address = try allocator.dupe(u8, self.ip_address);
         return .{
             .id = self.id,
-            .username = try allocator.dupe(u8, self.username),
-            .status = try allocator.dupe(u8, self.status),
-            .ip_address = try allocator.dupe(u8, self.ip_address),
+            .username = username,
+            .status = status,
+            .ip_address = ip_address,
             .timestamp = self.timestamp,
         };
     }
@@ -394,11 +453,16 @@ pub const Person = struct {
     details_updated_at: i64 = 0,
 
     pub fn clone(self: Person, allocator: std.mem.Allocator) !Person {
+        const name = try allocator.dupe(u8, self.name);
+        errdefer allocator.free(name);
+        const profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null;
+        errdefer if (profile_path) |p| allocator.free(p);
+        const known_for_department = if (self.known_for_department) |d| try allocator.dupe(u8, d) else null;
         return .{
             .id = self.id,
-            .name = try allocator.dupe(u8, self.name),
-            .profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null,
-            .known_for_department = if (self.known_for_department) |d| try allocator.dupe(u8, d) else null,
+            .name = name,
+            .profile_path = profile_path,
+            .known_for_department = known_for_department,
             .details_fetched = self.details_fetched,
             .details_updated_at = self.details_updated_at,
         };
@@ -420,13 +484,24 @@ pub const PersonDetails = struct {
     filmography_json: ?[]const u8 = null,
 
     pub fn clone(self: PersonDetails, allocator: std.mem.Allocator) !PersonDetails {
+        const biography = if (self.biography) |b| try allocator.dupe(u8, b) else null;
+        errdefer if (biography) |b| allocator.free(b);
+        const birthday = if (self.birthday) |b| try allocator.dupe(u8, b) else null;
+        errdefer if (birthday) |b| allocator.free(b);
+        const deathday = if (self.deathday) |d| try allocator.dupe(u8, d) else null;
+        errdefer if (deathday) |d| allocator.free(d);
+        const place_of_birth = if (self.place_of_birth) |p| try allocator.dupe(u8, p) else null;
+        errdefer if (place_of_birth) |p| allocator.free(p);
+        const imdb_id = if (self.imdb_id) |i| try allocator.dupe(u8, i) else null;
+        errdefer if (imdb_id) |i| allocator.free(i);
+        const filmography_json = if (self.filmography_json) |f| try allocator.dupe(u8, f) else null;
         return .{
-            .biography = if (self.biography) |b| try allocator.dupe(u8, b) else null,
-            .birthday = if (self.birthday) |b| try allocator.dupe(u8, b) else null,
-            .deathday = if (self.deathday) |d| try allocator.dupe(u8, d) else null,
-            .place_of_birth = if (self.place_of_birth) |p| try allocator.dupe(u8, p) else null,
-            .imdb_id = if (self.imdb_id) |i| try allocator.dupe(u8, i) else null,
-            .filmography_json = if (self.filmography_json) |f| try allocator.dupe(u8, f) else null,
+            .biography = biography,
+            .birthday = birthday,
+            .deathday = deathday,
+            .place_of_birth = place_of_birth,
+            .imdb_id = imdb_id,
+            .filmography_json = filmography_json,
         };
     }
 
@@ -453,15 +528,24 @@ pub const MovieCredit = struct {
     is_cast: bool = true,
 
     pub fn clone(self: MovieCredit, allocator: std.mem.Allocator) !MovieCredit {
+        const name = try allocator.dupe(u8, self.name);
+        errdefer allocator.free(name);
+        const character = if (self.character) |c| try allocator.dupe(u8, c) else null;
+        errdefer if (character) |c| allocator.free(c);
+        const job = if (self.job) |j| try allocator.dupe(u8, j) else null;
+        errdefer if (job) |j| allocator.free(j);
+        const department = try allocator.dupe(u8, self.department);
+        errdefer allocator.free(department);
+        const profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null;
         return .{
             .id = self.id,
             .movie_id = self.movie_id,
             .person_id = self.person_id,
-            .name = try allocator.dupe(u8, self.name),
-            .character = if (self.character) |c| try allocator.dupe(u8, c) else null,
-            .job = if (self.job) |j| try allocator.dupe(u8, j) else null,
-            .department = try allocator.dupe(u8, self.department),
-            .profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null,
+            .name = name,
+            .character = character,
+            .job = job,
+            .department = department,
+            .profile_path = profile_path,
             .order = self.order,
             .is_cast = self.is_cast,
         };
@@ -489,15 +573,24 @@ pub const ShowCredit = struct {
     is_cast: bool = true,
 
     pub fn clone(self: ShowCredit, allocator: std.mem.Allocator) !ShowCredit {
+        const name = try allocator.dupe(u8, self.name);
+        errdefer allocator.free(name);
+        const character = if (self.character) |c| try allocator.dupe(u8, c) else null;
+        errdefer if (character) |c| allocator.free(c);
+        const job = if (self.job) |j| try allocator.dupe(u8, j) else null;
+        errdefer if (job) |j| allocator.free(j);
+        const department = try allocator.dupe(u8, self.department);
+        errdefer allocator.free(department);
+        const profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null;
         return .{
             .id = self.id,
             .show_id = self.show_id,
             .person_id = self.person_id,
-            .name = try allocator.dupe(u8, self.name),
-            .character = if (self.character) |c| try allocator.dupe(u8, c) else null,
-            .job = if (self.job) |j| try allocator.dupe(u8, j) else null,
-            .department = try allocator.dupe(u8, self.department),
-            .profile_path = if (self.profile_path) |p| try allocator.dupe(u8, p) else null,
+            .name = name,
+            .character = character,
+            .job = job,
+            .department = department,
+            .profile_path = profile_path,
             .order = self.order,
             .is_cast = self.is_cast,
         };

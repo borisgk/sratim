@@ -21,12 +21,60 @@ pub fn readBoxHeader(r: *std.Io.Reader, current_pos: u64) !?BoxHeader {
         try r.readSliceAll(&ext_size_buf);
         size = std.mem.readInt(u64, &ext_size_buf, .big);
         header_size = 16;
+        if (size < header_size) return error.InvalidBoxSize;
     } else if (size32 == 0) {
         // Extends to end of file
         size = std.math.maxInt(u64);
         header_size = 8;
+    } else if (size32 < 8) {
+        return error.InvalidBoxSize;
     }
 
+    return BoxHeader{
+        .type = box_type,
+        .size = size,
+        .header_size = header_size,
+        .data_offset = current_pos + header_size,
+    };
+}
+
+/// Reads a child box header bounded by `rem.*`, preventing `rem -= header_size` underflow on
+/// 64-bit extended boxes when `8 <= rem.* < 16` (MED-06).
+pub fn readChildBoxHeader(r: *std.Io.Reader, current_pos: u64, rem: *u64) !?BoxHeader {
+    if (rem.* < 8) return null;
+    var hdr_buf: [8]u8 = undefined;
+    r.readSliceAll(&hdr_buf) catch |err| {
+        if (err == error.EndOfStream) return null;
+        return err;
+    };
+
+    const size32 = std.mem.readInt(u32, hdr_buf[0..4], .big);
+    const box_type = hdr_buf[4..8].*;
+
+    var size: u64 = size32;
+    var header_size: usize = 8;
+
+    if (size32 == 1) {
+        if (rem.* < 16) {
+            rem.* = 0;
+            return null;
+        }
+        var ext_size_buf: [8]u8 = undefined;
+        r.readSliceAll(&ext_size_buf) catch |err| {
+            if (err == error.EndOfStream) return null;
+            return err;
+        };
+        size = std.mem.readInt(u64, &ext_size_buf, .big);
+        header_size = 16;
+        if (size < header_size) return error.InvalidBoxSize;
+    } else if (size32 == 0) {
+        size = rem.*;
+        header_size = 8;
+    } else if (size32 < 8) {
+        return error.InvalidBoxSize;
+    }
+
+    rem.* -= header_size;
     return BoxHeader{
         .type = box_type,
         .size = size,

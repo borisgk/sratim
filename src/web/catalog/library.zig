@@ -5,6 +5,7 @@ const library_mod = @import("../../db/library.zig");
 const logging_mod = @import("../../db/logging.zig");
 const metadata_db = @import("../../db/metadata.zig");
 const cards = @import("cards.zig");
+const utils = @import("../utils.zig");
 
 const global_css: []const u8 = @embedFile("../style.css");
 
@@ -171,9 +172,12 @@ pub fn generateLibraryContentHtml(
         }
     }
 
+    const safe_lib_name = try utils.escapeHtmlAlloc(allocator, lib.name);
+    defer allocator.free(safe_lib_name);
+
     return try template_engine.render(allocator, @embedFile("../templates/library_view.html"), .{
         .INLINE_CSS = global_css,
-        .LIBRARY_NAME = lib.name,
+        .LIBRARY_NAME = safe_lib_name,
         .RECENTLY_ADDED_SECTION = recently_added_section_buf.items,
         .MOVIE_CARDS = cards_buf.items,
         .RESCAN_BTN = rescan_btn_html,

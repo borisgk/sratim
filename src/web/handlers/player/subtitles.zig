@@ -3,6 +3,7 @@ const db_mod = @import("../../../db/db.zig");
 const metadata_mod = @import("../../../db/metadata.zig");
 const subtitles_mod = @import("../../../media/subtitles.zig");
 const config_mod = @import("../../../config.zig");
+const main = @import("../../../main.zig");
 const utils = @import("../../utils.zig");
 const common = @import("common.zig");
 
@@ -19,7 +20,7 @@ fn DualWriter(comptime W1: type, comptime W2: type) type {
         }
 
         pub fn print(self: *@This(), comptime format: []const u8, args: anytype) !void {
-            var buf: [256]u8 = undefined;
+            var buf: [4096]u8 = undefined;
             const formatted = try std.fmt.bufPrint(&buf, format, args);
             try self.writeAll(formatted);
         }
@@ -60,8 +61,8 @@ pub fn handleSubtitles(
     var res_media = (try common.resolveRequestMedia(request, allocator, database)) orelse return;
     defer res_media.deinit(allocator);
 
-    // Ensure cache directory exists
-    std.Io.Dir.cwd().createDirPath(io, ".sratim/cache/subs") catch {};
+    // Ensure cache directory exists under app_dir
+    main.app_dir.createDirPath(io, ".sratim/cache/subs") catch {};
 
     const cache_filename = if (movie_id != null)
         try std.fmt.allocPrint(allocator, ".sratim/cache/subs/m_{d}_{d}.vtt", .{ movie_id.?, track_idx.? })
@@ -69,19 +70,21 @@ pub fn handleSubtitles(
         try std.fmt.allocPrint(allocator, ".sratim/cache/subs/e_{d}_{d}.vtt", .{ episode_id.?, track_idx.? });
     defer allocator.free(cache_filename);
 
-    const cached_vtt = std.Io.Dir.cwd().readFileAlloc(io, cache_filename, allocator, std.Io.Limit.limited(10 * 1024 * 1024)) catch null;
-    if (cached_vtt) |vtt_data| {
-        defer allocator.free(vtt_data);
-        if (vtt_data.len > 0) {
-            try request.respond(vtt_data, .{
-                .status = .ok,
-                .extra_headers = &.{
-                    .{ .name = "content-type", .value = "text/vtt; charset=utf-8" },
-                    .{ .name = "access-control-allow-origin", .value = "*" },
-                    .{ .name = "cache-control", .value = "public, max-age=86400" },
-                },
-            });
-            return;
+    if (start_offset == 0.0) {
+        const cached_vtt = main.app_dir.readFileAlloc(io, cache_filename, allocator, std.Io.Limit.limited(10 * 1024 * 1024)) catch null;
+        if (cached_vtt) |vtt_data| {
+            defer allocator.free(vtt_data);
+            if (vtt_data.len > 0) {
+                try request.respond(vtt_data, .{
+                    .status = .ok,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "text/vtt; charset=utf-8" },
+                        .{ .name = "access-control-allow-origin", .value = "*" },
+                        .{ .name = "cache-control", .value = "public, max-age=86400" },
+                    },
+                });
+                return;
+            }
         }
     }
 
@@ -124,7 +127,7 @@ pub fn handleSubtitles(
     if (success) {
         const vtt_bytes = vtt_allocating.written();
         if (vtt_bytes.len > 0 and start_offset == 0.0) {
-            std.Io.Dir.cwd().writeFile(io, .{ .sub_path = cache_filename, .data = vtt_bytes }) catch {};
+            utils.writeFileAtomic(main.app_dir, io, allocator, cache_filename, vtt_bytes) catch {};
         }
     }
 }

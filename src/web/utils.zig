@@ -68,9 +68,15 @@ pub fn getLanIp(allocator: std.mem.Allocator) !?[]const u8 {
         const fd = std.posix.openatZ(std.posix.AT.FDCWD, "/proc/net/fib_trie", .{ .ACCMODE = .RDONLY }, 0) catch return null;
         defer _ = std.os.linux.close(fd);
 
-        var buf: [4096]u8 = undefined;
-        const n = std.posix.read(fd, &buf) catch return null;
-        const content = buf[0..n];
+        var content_buf = std.ArrayList(u8).empty;
+        defer content_buf.deinit(allocator);
+        var chunk: [4096]u8 = undefined;
+        while (content_buf.items.len < 256 * 1024) {
+            const n = std.posix.read(fd, &chunk) catch break;
+            if (n == 0) break;
+            content_buf.appendSlice(allocator, chunk[0..n]) catch break;
+        }
+        const content = content_buf.items;
 
         var it = std.mem.splitScalar(u8, content, '\n');
         var candidate_ip: ?[]const u8 = null;
@@ -151,6 +157,84 @@ pub fn escapeHtml(list: *std.ArrayList(u8), allocator: std.mem.Allocator, input:
     if (start < input.len) {
         try list.appendSlice(allocator, input[start..]);
     }
+}
+
+/// HTML-escapes a string and returns a newly allocated slice.
+pub fn escapeHtmlAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    if (std.mem.indexOfAny(u8, input, "<>&\"'") == null) {
+        return try allocator.dupe(u8, input);
+    }
+    var out = std.ArrayList(u8).empty;
+    errdefer out.deinit(allocator);
+    try escapeHtml(&out, allocator, input);
+    return out.toOwnedSlice(allocator);
+}
+
+/// Escapes a string for safe embedding inside a single-quoted JS string literal
+/// within a double-quoted HTML attribute (e.g. `onclick="fn('{s}')"`).
+pub fn escapeJsAttrAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var js_buf = std.ArrayList(u8).empty;
+    defer js_buf.deinit(allocator);
+    try escapeForJs(&js_buf, allocator, input);
+
+    var html_buf = std.ArrayList(u8).empty;
+    errdefer html_buf.deinit(allocator);
+    try escapeHtml(&html_buf, allocator, js_buf.items);
+    return html_buf.toOwnedSlice(allocator);
+}
+
+/// Validates a relative cached TMDB image path of the form `{category}/{size}/{filename}`
+/// (e.g. `posters/w185/abc123.jpg`), rejecting traversal, query/fragment chars, and unknown folders.
+pub fn isValidTmdbCacheRelPath(rel_path: []const u8) bool {
+    if (rel_path.len == 0 or rel_path.len > 256) return false;
+    var it = std.mem.splitScalar(u8, rel_path, '/');
+    const category = it.next() orelse return false;
+    const size = it.next() orelse return false;
+    const filename = it.next() orelse return false;
+    if (it.next() != null) return false;
+
+    const valid_cat = std.mem.eql(u8, category, "posters") or
+        std.mem.eql(u8, category, "backdrops") or
+        std.mem.eql(u8, category, "profiles");
+    if (!valid_cat) return false;
+
+    const valid_size = std.mem.eql(u8, size, "w185") or
+        std.mem.eql(u8, size, "w342") or
+        std.mem.eql(u8, size, "w500") or
+        std.mem.eql(u8, size, "original");
+    if (!valid_size) return false;
+
+    return isValidTmdbFilename(filename);
+}
+
+/// Validates a single TMDB image filename (no slashes, traversal, query, or special chars).
+pub fn isValidTmdbFilename(filename: []const u8) bool {
+    if (filename.len == 0 or filename.len > 128) return false;
+    if (filename[0] == '.' or std.mem.indexOf(u8, filename, "..") != null) return false;
+    for (filename) |ch| {
+        const ok = std.ascii.isAlphanumeric(ch) or ch == '.' or ch == '_' or ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/// Atomically writes `data` to `sub_path` under `dir` using a unique temporary file and rename.
+pub fn writeFileAtomic(dir: std.Io.Dir, io: std.Io, allocator: std.mem.Allocator, sub_path: []const u8, data: []const u8) !void {
+    var rand_bytes: [8]u8 = undefined;
+    io.random(&rand_bytes);
+    const hex = "0123456789abcdef";
+    var rand_hex: [16]u8 = undefined;
+    for (rand_bytes, 0..) |b, i| {
+        rand_hex[i * 2] = hex[b >> 4];
+        rand_hex[i * 2 + 1] = hex[b & 0x0f];
+    }
+
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.{s}.tmp", .{ sub_path, rand_hex });
+    defer allocator.free(tmp_path);
+
+    errdefer dir.deleteFile(io, tmp_path) catch {};
+    try dir.writeFile(io, .{ .sub_path = tmp_path, .data = data });
+    try dir.rename(tmp_path, dir, sub_path, io);
 }
 
 /// Percent-encodes a string for safe embedding as a URL query parameter value.
@@ -254,7 +338,10 @@ pub fn readRequestBodyWithLimit(request: *std.http.Server.Request, allocator: st
 
     var chunk_buf: [8192]u8 = undefined;
     while (true) {
-        const n = reader.readSliceShort(&chunk_buf) catch break;
+        const n = reader.readSliceShort(&chunk_buf) catch |err| {
+            if (err == error.EndOfStream) break;
+            return err;
+        };
         if (n == 0) break;
         if (body_data.items.len + n > max_size) {
             return error.PayloadTooLarge;
@@ -264,24 +351,43 @@ pub fn readRequestBodyWithLimit(request: *std.http.Server.Request, allocator: st
     return try body_data.toOwnedSlice(allocator);
 }
 
-/// Escapes a string for safe embedding into JSON string literals.
+/// Escapes a string for safe embedding into JSON string literals (including inside HTML `<script>` blocks).
 pub fn escapeJsonString(out: *std.ArrayList(u8), allocator: std.mem.Allocator, input: []const u8) !void {
     try out.ensureUnusedCapacity(allocator, input.len);
     var start: usize = 0;
     for (input, 0..) |ch, i| {
-        const replacement = switch (ch) {
+        const replacement: ?[]const u8 = switch (ch) {
             '\\' => "\\\\",
             '"' => "\\\"",
             '\n' => "\\n",
             '\r' => "\\r",
             '\t' => "\\t",
-            else => continue,
+            '<' => "\\u003c",
+            '>' => "\\u003e",
+            '&' => "\\u0026",
+            else => null,
         };
-        if (i > start) {
-            try out.appendSlice(allocator, input[start..i]);
+        if (replacement) |rep| {
+            if (i > start) {
+                try out.appendSlice(allocator, input[start..i]);
+            }
+            try out.appendSlice(allocator, rep);
+            start = i + 1;
+        } else if (ch < 0x20) {
+            if (i > start) {
+                try out.appendSlice(allocator, input[start..i]);
+            }
+            var esc_buf: [6]u8 = undefined;
+            const hex = "0123456789abcdef";
+            esc_buf[0] = '\\';
+            esc_buf[1] = 'u';
+            esc_buf[2] = '0';
+            esc_buf[3] = '0';
+            esc_buf[4] = hex[ch >> 4];
+            esc_buf[5] = hex[ch & 0x0f];
+            try out.appendSlice(allocator, &esc_buf);
+            start = i + 1;
         }
-        try out.appendSlice(allocator, replacement);
-        start = i + 1;
     }
     if (start < input.len) {
         try out.appendSlice(allocator, input[start..]);
@@ -290,7 +396,14 @@ pub fn escapeJsonString(out: *std.ArrayList(u8), allocator: std.mem.Allocator, i
 
 /// Escapes a string for safe embedding into JSON string literals, returning an allocated slice.
 pub fn escapeJsonAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-    if (std.mem.indexOfAny(u8, input, "\\\"\n\r\t") == null) {
+    var needs_escape = false;
+    for (input) |ch| {
+        if (ch < 0x20 or ch == '\\' or ch == '"' or ch == '<' or ch == '>' or ch == '&') {
+            needs_escape = true;
+            break;
+        }
+    }
+    if (!needs_escape) {
         return try allocator.dupe(u8, input);
     }
     var out = std.ArrayList(u8).empty;
@@ -368,11 +481,13 @@ pub fn urlDecode(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
             const h2 = hexDigit(input[i + 2]);
             if (h1 != null and h2 != null) {
                 out[out_idx] = (h1.? << 4) | h2.?;
+                out_idx += 1;
+                i += 3;
             } else {
-                out[out_idx] = ' ';
+                out[out_idx] = '%';
+                out_idx += 1;
+                i += 1;
             }
-            out_idx += 1;
-            i += 3;
         } else {
             out[out_idx] = input[i];
             out_idx += 1;

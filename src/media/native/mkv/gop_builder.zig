@@ -39,15 +39,19 @@ pub fn buildGopMediaSamples(
         const dts = sorted_pts[i];
         const pts = pts_list[i];
         const ctts: i32 = if (pts >= dts)
-            @intCast(pts - dts)
+            @intCast(@min(pts - dts, @as(u64, std.math.maxInt(i32))))
         else
-            -@as(i32, @intCast(dts - pts));
+            -@as(i32, @intCast(@min(dts - pts, @as(u64, std.math.maxInt(i32)))));
 
-        const next_dts = if (i + 1 < video_blocks.len) sorted_pts[i + 1] else dts + default_frame_duration_ts;
-        const dts_delta: u32 = if (next_dts >= dts) @intCast(next_dts - dts) else default_frame_duration_ts;
+        // Preserve exact delta (including 0 on duplicate PTS) so trun durations do not drift (MED-13)
+        const dts_delta: u32 = if (i + 1 < video_blocks.len) blk: {
+            const next_dts = sorted_pts[i + 1];
+            const diff = if (next_dts >= dts) next_dts - dts else 0;
+            break :blk @intCast(@min(diff, @as(u64, std.math.maxInt(u32))));
+        } else default_frame_duration_ts;
 
         samples[i] = MediaSample{
-            .dts_delta = if (dts_delta > 0) dts_delta else default_frame_duration_ts,
+            .dts_delta = dts_delta,
             .dts = dts,
             .pts = pts,
             .pts_sec = @as(f64, @floatFromInt(pts)) / ts_f,

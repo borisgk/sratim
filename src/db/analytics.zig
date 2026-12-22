@@ -392,9 +392,15 @@ fn computeWatchTrends(
         }
     }
 
+    var total_episodes_watched: usize = 0;
+    var sh_ep_it = show_stats.valueIterator();
+    while (sh_ep_it.next()) |sh| {
+        total_episodes_watched += sh.episodes.count();
+    }
+
     overview.active_viewers = active_viewers_set.count();
     overview.total_movies_watched = movie_stats.count();
-    overview.total_episodes_watched = show_stats.count();
+    overview.total_episodes_watched = total_episodes_watched;
 
     // Determine peak hour
     var max_hourly: u64 = 0;
@@ -976,6 +982,7 @@ fn computeLibraryIntelligence(
 
         for (mp.acts.items, 0..) |a1, idx| {
             for (mp.acts.items[idx + 1 ..]) |a2| {
+                if (a1.id == a2.id) continue;
                 const min_id = @min(a1.id, a2.id);
                 const max_id = @max(a1.id, a2.id);
                 const p_key = PairKey{ .p1 = min_id, .p2 = max_id };
@@ -1042,6 +1049,7 @@ fn computeLibraryIntelligence(
 
         for (sp.acts.items, 0..) |a1, idx| {
             for (sp.acts.items[idx + 1 ..]) |a2| {
+                if (a1.id == a2.id) continue;
                 const min_id = @min(a1.id, a2.id);
                 const max_id = @max(a1.id, a2.id);
                 const p_key = PairKey{ .p1 = min_id, .p2 = max_id };

@@ -19,10 +19,12 @@ pub fn searchMovie(
     defer query_encoded.deinit(allocator);
     try client_mod.writePercentEncoded(&query_encoded, allocator, query);
 
-    const search_url = if (year) |y|
-        try std.fmt.allocPrint(allocator, "https://api.themoviedb.org/3/search/movie?query={s}&primary_release_year={s}", .{ query_encoded.items, y })
-    else
-        try std.fmt.allocPrint(allocator, "https://api.themoviedb.org/3/search/movie?query={s}", .{query_encoded.items});
+    const search_url = if (year) |y| blk: {
+        var year_encoded = std.ArrayList(u8).empty;
+        defer year_encoded.deinit(allocator);
+        try client_mod.writePercentEncoded(&year_encoded, allocator, y);
+        break :blk try std.fmt.allocPrint(allocator, "https://api.themoviedb.org/3/search/movie?query={s}&primary_release_year={s}", .{ query_encoded.items, year_encoded.items });
+    } else try std.fmt.allocPrint(allocator, "https://api.themoviedb.org/3/search/movie?query={s}", .{query_encoded.items});
     defer allocator.free(search_url);
 
     std.debug.print("TMDB Request URL: {s}\n", .{search_url});

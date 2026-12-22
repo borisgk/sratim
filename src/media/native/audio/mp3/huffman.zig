@@ -113,6 +113,7 @@ pub fn decodeHuffman(
                     while (j < 2) : (j += 1) {
                         var lsb = leaf & 0x0F;
                         if (lsb == 15) {
+                            hbr.checkBits();
                             lsb += @as(i32, @intCast(hbr.peekBits(linbits)));
                             hbr.flushBits(linbits);
                             hbr.checkBits();

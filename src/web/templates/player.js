@@ -161,6 +161,8 @@
                 }
             },
 
+            _fetchGen: 0,
+
             setTrack(trackId) {
                 if (currentSubtitleIdx === trackId && this.activeCues && this.activeCues.length > 0) {
                     this.updateOverlay();
@@ -168,6 +170,11 @@
                 }
 
                 currentSubtitleIdx = trackId;
+                const fetchId = ++this._fetchGen;
+
+                document.querySelectorAll('.sub-track-btn[data-track-id]').forEach(b => {
+                    b.classList.toggle('active', String(b.dataset.trackId) === String(trackId));
+                });
 
                 if (trackId === -1) {
                     this.activeCues = [];
@@ -183,37 +190,49 @@
                 if (this.abortController) this.abortController.abort();
                 this.abortController = new AbortController();
 
+                const parseBlocks = (blocks) => {
+                    for (const block of blocks) {
+                        const lines = block.trim().split(/\r?\n/);
+                        for (let i = 0; i < lines.length; i++) {
+                            if (lines[i].includes('-->')) {
+                                const times = lines[i].split('-->');
+                                const start = this.parseVttTime(times[0]);
+                                const end = this.parseVttTime(times[1]);
+                                const text = lines.slice(i + 1).join('\n').trim();
+                                if (text) {
+                                    this.activeCues.push({ start, end, text });
+                                }
+                                break;
+                            }
+                        }
+                    }
+                };
+
                 const subUrl = `/subtitles?${MEDIA_QUERY}&track=${trackId}`;
                 fetch(subUrl, { signal: this.abortController.signal })
                     .then(async r => {
+                        if (!r.ok || !r.body || this._fetchGen !== fetchId) return;
                         const reader = r.body.getReader();
                         const decoder = new TextDecoder("utf-8");
                         let buffer = "";
                         while (true) {
                             const { done, value } = await reader.read();
+                            if (this._fetchGen !== fetchId) return;
                             if (value) {
                                 buffer += decoder.decode(value, { stream: true });
                                 const blocks = buffer.split(/\r?\n\r?\n/);
                                 buffer = blocks.pop();
-
-                                for (const block of blocks) {
-                                    const lines = block.trim().split(/\r?\n/);
-                                    for (let i = 0; i < lines.length; i++) {
-                                        if (lines[i].includes('-->')) {
-                                            const times = lines[i].split('-->');
-                                            const start = this.parseVttTime(times[0]);
-                                            const end = this.parseVttTime(times[1]);
-                                            const text = lines.slice(i + 1).join('\n').trim();
-                                            if (text) {
-                                                this.activeCues.push({ start, end, text });
-                                            }
-                                            break;
-                                        }
-                                    }
-                                }
+                                parseBlocks(blocks);
                                 this.updateOverlay();
                             }
-                            if (done) break;
+                            if (done) {
+                                buffer += decoder.decode();
+                                if (buffer.trim()) {
+                                    parseBlocks(buffer.split(/\r?\n\r?\n/));
+                                    this.updateOverlay();
+                                }
+                                break;
+                            }
                         }
                     })
                     .catch(e => {
@@ -227,18 +246,18 @@
                 if (SUBTITLE_TRACKS && SUBTITLE_TRACKS.length > 0) {
                     const offBtn = document.createElement('button');
                     offBtn.className = 'sub-track-btn active';
+                    offBtn.dataset.trackId = '-1';
                     offBtn.innerText = 'Off';
                     offBtn.onclick = () => {
                         this.setTrack(-1);
                         subtitlesMenu.classList.add('hidden');
-                        document.querySelectorAll('.sub-track-btn').forEach(b => b.classList.remove('active'));
-                        offBtn.classList.add('active');
                     };
                     subtitlesMenu.appendChild(offBtn);
 
                     SUBTITLE_TRACKS.forEach((track) => {
                         const btn = document.createElement('button');
                         btn.className = 'sub-track-btn';
+                        btn.dataset.trackId = String(track.id);
 
                         let btnText = track.label || `Subtitle ${track.id}`;
                         if (track.language && track.language !== 'und' && track.label !== track.language) {
@@ -249,8 +268,6 @@
                         btn.onclick = () => {
                             this.setTrack(track.id);
                             subtitlesMenu.classList.add('hidden');
-                            document.querySelectorAll('.sub-track-btn').forEach(b => b.classList.remove('active'));
-                            btn.classList.add('active');
                         };
                         subtitlesMenu.appendChild(btn);
                     });
@@ -405,22 +422,39 @@
                     window.__bufferTarget = maxCapacity;
 
                     let isEvicting = false;
+                    let streamFinished = false;
+                    function tryEndOfStream() {
+                        if (!streamFinished || signal.aborted || queue.length > 0 || isAppending || isEvicting) return;
+                        if (!sourceBuffer || sourceBuffer.updating) return;
+                        if (currentMediaSource && currentMediaSource.readyState === 'open') {
+                            try {
+                                currentMediaSource.endOfStream();
+                            } catch (e) {}
+                        }
+                    }
+
                     function evictOldBuffer(aggressive = false) {
-                        if (isEvicting || !sourceBuffer || sourceBuffer.updating || isAppending || sourceBuffer.buffered.length === 0) return;
-                        const retainPast = aggressive ? 10 : 30;
+                        if (isEvicting || !sourceBuffer || sourceBuffer.updating || isAppending || sourceBuffer.buffered.length === 0) return false;
+                        const retainPast = aggressive ? 2 : 30;
+                        const minThreshold = aggressive ? 1 : 5;
                         const evictUpTo = video.currentTime - retainPast;
-                        if (evictUpTo > 5 && sourceBuffer.buffered.start(0) < evictUpTo - 5) {
+                        if (evictUpTo > minThreshold && sourceBuffer.buffered.start(0) < evictUpTo - minThreshold) {
                             isEvicting = true;
                             try {
                                 sourceBuffer.remove(0, evictUpTo);
+                                return true;
                             } catch (e) {
                                 isEvicting = false;
                             }
                         }
+                        return false;
                     }
 
                     function processQueue() {
-                        if (isAppending || queue.length === 0 || signal.aborted || sourceBuffer.updating) return;
+                        if (isAppending || queue.length === 0 || signal.aborted || sourceBuffer.updating) {
+                            tryEndOfStream();
+                            return;
+                        }
                         isAppending = true;
 
                         let totalLen = 0;
@@ -441,18 +475,20 @@
                                 queue.unshift(combined);
                                 isAppending = false;
                                 isQuotaExceeded = true;
-                                evictOldBuffer(true);
+                                const evicted = evictOldBuffer(true);
                                 if (sourceBuffer.buffered.length > 0) {
                                     const currentAhead = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1) - video.currentTime;
-                                    // Adapt capacity to actual device quota limit
-                                    maxCapacity = Math.max(25, Math.floor(currentAhead - 2));
+                                    // Adapt capacity to actual device quota limit (allow <25s on high-bitrate 4K streams)
+                                    maxCapacity = Math.max(8, Math.floor(currentAhead - 2));
                                     window.__bufferTarget = maxCapacity;
                                     bufferAtRefillEnd = currentAhead;
                                     isRefilling = false;
                                     lastRefillEndTime = Date.now();
                                     if (window.__onStreamState) window.__onStreamState('Paced');
                                 }
-                                setTimeout(processQueue, 500);
+                                if (!evicted && !signal.aborted) {
+                                    setTimeout(processQueue, 500);
+                                }
                             } else {
                                 isAppending = false;
                                 console.error('Append error:', e);
@@ -462,6 +498,7 @@
 
                     onUpdateEnd = () => {
                         isAppending = false;
+                        if (signal.aborted) return;
                         if (isEvicting) {
                             isEvicting = false;
                             processQueue();
@@ -490,6 +527,7 @@
                                 window.__onStreamState('Paced');
                             }
                         }
+                        tryEndOfStream();
                     };
                     sourceBuffer.addEventListener('updateend', onUpdateEnd);
 
@@ -519,13 +557,14 @@
                             } else {
                                 const timeSinceRefill = Date.now() - lastRefillEndTime;
                                 const bufferConsumed = bufferAtRefillEnd - bufferAhead;
+                                const refillFloor = Math.min(15, Math.max(4, Math.floor(maxCapacity * 0.5)));
                                 const isBufferFullAndPaused = video.paused && bufferAhead >= (maxCapacity - 3);
 
                                 // Refill trigger (when not paused with full buffer):
                                 // 1. Exactly 15s elapsed since last refill
-                                // 2. Rapid consumption: buffer consumed >= 15s (e.g. 2x playback speed)
-                                // 3. Safety floor: buffer dropped to <= 15s
-                                if (!isBufferFullAndPaused && (timeSinceRefill >= 15000 || bufferConsumed >= 15 || bufferAhead <= 15)) {
+                                // 2. Rapid consumption: buffer consumed >= refillFloor (e.g. 2x playback speed)
+                                // 3. Safety floor: buffer dropped to <= refillFloor
+                                if (!isBufferFullAndPaused && bufferAhead < maxCapacity && (timeSinceRefill >= 15000 || bufferConsumed >= refillFloor || bufferAhead <= refillFloor)) {
                                     isRefilling = true;
                                     if (window.__onStreamState) {
                                         window.__onStreamState('Streaming');
@@ -541,11 +580,16 @@
 
                         const { done, value } = await reader.read();
                         if (done) {
-                            const currentPos = currentSeekTime + (video.currentTime || 0);
-                            const isPremature = !signal.aborted && (DURATION <= 0 || (currentPos < DURATION - 5));
+                            const bufferedEnd = sourceBuffer.buffered.length > 0
+                                ? currentSeekTime + sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1)
+                                : currentSeekTime + (video.currentTime || 0);
+                            const isPremature = !signal.aborted && DURATION > 0 && (bufferedEnd < DURATION - 5);
                             if (isPremature) {
-                                console.warn(`Stream connection closed prematurely at ${currentPos.toFixed(1)}s (total ${DURATION}s). Marked for auto-reconnect.`);
+                                console.warn(`Stream connection closed prematurely at buffered end ${bufferedEnd.toFixed(1)}s (total ${DURATION}s). Marked for auto-reconnect.`);
                                 streamDisconnected = true;
+                            } else if (!signal.aborted) {
+                                streamFinished = true;
+                                tryEndOfStream();
                             }
                             break;
                         }
@@ -618,12 +662,14 @@
                 // Reuse existing open MediaSource to prevent tearing down the audio device / decoder context
                 if (currentMediaSource && currentMediaSource.readyState === 'open' && currentSourceBuffer) {
                     const doSeek = () => {
+                        if (signal.aborted) return;
                         video.pause();
                         try {
                             currentSourceBuffer.abort();
                         } catch (e) {}
 
                         const startNewStream = () => {
+                            if (signal.aborted) return;
                             currentSeekTime = startTime;
                             this.fetchAndAppend(currentSourceBuffer, startTime, signal, autoPlay);
                         };
@@ -631,6 +677,7 @@
                         if (currentSourceBuffer.buffered.length > 0) {
                             const onRemoved = () => {
                                 currentSourceBuffer.removeEventListener('updateend', onRemoved);
+                                if (signal.aborted) return;
                                 startNewStream();
                             };
                             currentSourceBuffer.addEventListener('updateend', onRemoved);
@@ -648,6 +695,7 @@
                     if (currentSourceBuffer.updating) {
                         const onEnd = () => {
                             currentSourceBuffer.removeEventListener('updateend', onEnd);
+                            if (signal.aborted) return;
                             doSeek();
                         };
                         currentSourceBuffer.addEventListener('updateend', onEnd);
@@ -980,7 +1028,7 @@
 
             video.addEventListener('timeupdate', () => {
                 const actualTime = getAbsoluteTime();
-                const percentage = (actualTime / DURATION) * 100;
+                const percentage = DURATION > 0 ? Math.min(100, Math.max(0, (actualTime / DURATION) * 100)) : 0;
                 seekfill.style.width = percentage + '%';
                 timeCurrent.innerText = formatTime(actualTime);
                 SubtitleManager.updateOverlay();
@@ -1238,15 +1286,25 @@
                     e.preventDefault();
                     handleBack();
                 } else if (e.key === 'Escape' && !document.fullscreenElement) {
+                    if (typeof SysadminStats !== 'undefined' && SysadminStats.isOpen) return;
+                    if (typeof audioMenu !== 'undefined' && !audioMenu.classList.contains('hidden')) {
+                        audioMenu.classList.add('hidden');
+                        return;
+                    }
+                    if (typeof subtitlesMenu !== 'undefined' && !subtitlesMenu.classList.contains('hidden')) {
+                        subtitlesMenu.classList.add('hidden');
+                        return;
+                    }
                     e.preventDefault();
                     handleBack();
                 } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
                     e.preventDefault();
                     const delta = e.key === 'ArrowRight' ? 10 : -10;
                     const baseTime = pendingSeekTime !== null ? pendingSeekTime : getAbsoluteTime();
-                    const seekTo = Math.max(0, Math.min(DURATION, Math.floor(baseTime + delta)));
+                    const upper = DURATION > 0 ? DURATION : Number.MAX_SAFE_INTEGER;
+                    const seekTo = Math.max(0, Math.min(upper, Math.floor(baseTime + delta)));
                     pendingSeekTime = seekTo;
-                    seekfill.style.width = ((seekTo / DURATION) * 100) + '%';
+                    seekfill.style.width = (DURATION > 0 ? Math.min(100, (seekTo / DURATION) * 100) : 0) + '%';
                     timeCurrent.innerText = formatTime(seekTo);
                     WatchTracker.sendEvent('seek', seekTo);
 
@@ -1277,7 +1335,10 @@
                 }
             });
 
+            let stopSent = false;
             const handleStop = () => {
+                if (stopSent) return;
+                stopSent = true;
                 WatchTracker.sendEvent('stop', getAbsoluteTime());
             };
             window.addEventListener('beforeunload', handleStop);

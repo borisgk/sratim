@@ -69,7 +69,9 @@ pub fn readSideInfo(bs: *BitStream, gr_info: []L3GrInfo, hdr: []const u8) ?usize
     if (header.hdr_test_mpeg1(hdr)) {
         gr_count *= 2;
         main_data_begin = bs.getBits(9);
-        scfsi = bs.getBits(7 + gr_count);
+        // Strip MPEG-1 private_bits (5 bits mono, 3 bits stereo) so they never leak into gr.scfsi (AUD-21)
+        const scfsi_mask: u32 = if (header.hdr_is_mono(hdr)) 0x0F else 0xFF;
+        scfsi = bs.getBits(7 + gr_count) & scfsi_mask;
     } else {
         main_data_begin = bs.getBits(8 + gr_count) >> @intCast(gr_count);
     }

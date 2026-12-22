@@ -88,48 +88,69 @@ pub fn handleRawPlay(
     var range_start: u64 = 0;
     var range_end: u64 = file_size - 1;
     var is_partial = false;
+    var invalid_range = false;
 
     var headers_iter = request.iterateHeaders();
     while (headers_iter.next()) |header| {
         if (std.ascii.eqlIgnoreCase(header.name, "range")) {
             const prefix = "bytes=";
             if (std.mem.startsWith(u8, header.value, prefix)) {
-                const range_str = header.value[prefix.len..];
-                var parts = std.mem.splitScalar(u8, range_str, '-');
-                const start_str = parts.first();
-                const end_str = parts.next() orelse "";
-
-                if (start_str.len > 0) {
-                    range_start = std.fmt.parseInt(u64, start_str, 10) catch 0;
-                } else if (end_str.len > 0) {
-                    const suffix_len = std.fmt.parseInt(u64, end_str, 10) catch 0;
-                    if (suffix_len > file_size) {
-                        range_start = 0;
-                    } else {
-                        range_start = file_size - suffix_len;
-                    }
-                    range_end = file_size - 1;
-                    is_partial = true;
+                const range_str = std.mem.trim(u8, header.value[prefix.len..], " \t");
+                if (std.mem.indexOfScalar(u8, range_str, ',') != null) {
+                    // Multi-range not supported: serve full file cleanly with 200 OK
                     break;
                 }
+                const dash_idx = std.mem.indexOfScalar(u8, range_str, '-') orelse {
+                    invalid_range = true;
+                    break;
+                };
+                const start_str = range_str[0..dash_idx];
+                const end_str = range_str[dash_idx + 1 ..];
 
-                if (end_str.len > 0 and start_str.len > 0) {
-                    range_end = std.fmt.parseInt(u64, end_str, 10) catch (file_size - 1);
-                }
-
-                if (range_end >= file_size) {
+                if (start_str.len == 0 and end_str.len == 0) {
+                    invalid_range = true;
+                    break;
+                } else if (start_str.len > 0) {
+                    range_start = std.fmt.parseInt(u64, start_str, 10) catch {
+                        invalid_range = true;
+                        break;
+                    };
+                    if (end_str.len > 0) {
+                        range_end = std.fmt.parseInt(u64, end_str, 10) catch {
+                            invalid_range = true;
+                            break;
+                        };
+                    }
+                    if (range_end >= file_size) {
+                        range_end = file_size - 1;
+                    }
+                    is_partial = true;
+                } else {
+                    const suffix_len = std.fmt.parseInt(u64, end_str, 10) catch {
+                        invalid_range = true;
+                        break;
+                    };
+                    if (suffix_len == 0) {
+                        invalid_range = true;
+                        break;
+                    }
+                    range_start = if (suffix_len > file_size) 0 else file_size - suffix_len;
                     range_end = file_size - 1;
+                    is_partial = true;
                 }
-                is_partial = true;
+                break;
             }
         }
     }
 
-    if (range_start > range_end or range_start >= file_size) {
+    if (invalid_range or range_start > range_end or range_start >= file_size) {
+        const cr = try std.fmt.allocPrint(allocator, "bytes */{d}", .{file_size});
+        defer allocator.free(cr);
         try request.respond("Requested Range Not Satisfiable", .{
             .status = .range_not_satisfiable,
             .extra_headers = &.{
-                .{ .name = "content-range", .value = try std.fmt.allocPrint(allocator, "bytes */{d}", .{file_size}) },
+                .{ .name = "content-range", .value = cr },
+                .{ .name = "access-control-allow-origin", .value = "*" },
             },
         });
         return;

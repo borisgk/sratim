@@ -30,7 +30,6 @@ pub fn fetchEpisode(
     defer response.deinit();
 
     std.debug.print("TMDB TV Episode Response Status: {d}\n", .{response.status.code});
-    const response_body = response.body orelse return error.EmptyResponseBody;
 
     if (response.status.code == 404) {
         return error.NotFound;
@@ -39,6 +38,8 @@ pub fn fetchEpisode(
     if (!response.status.isSuccess()) {
         return error.TmdbRequestFailed;
     }
+
+    const response_body = response.body orelse return error.EmptyResponseBody;
 
     return try std.json.parseFromSlice(types.TmdbEpisode, allocator, response_body, .{
         .allocate = .alloc_always,

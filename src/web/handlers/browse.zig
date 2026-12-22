@@ -34,7 +34,9 @@ pub fn handleApiBrowse(request: *std.http.Server.Request, allocator: std.mem.All
     } else {
         if (std.fs.path.resolve(allocator, &[_][]const u8{target_path})) |res| {
             // On macOS, confine browsing to /Users/Shared to prevent triggering TCC permission prompts
-            if (is_macos and !std.mem.startsWith(u8, res, macos_root)) {
+            const within_macos_root = std.mem.eql(u8, res, macos_root) or
+                (std.mem.startsWith(u8, res, macos_root) and res[macos_root.len] == '/');
+            if (is_macos and !within_macos_root) {
                 allocator.free(res);
                 resolved_path = try allocator.dupe(u8, macos_root);
             } else {

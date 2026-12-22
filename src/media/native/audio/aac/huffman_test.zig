@@ -8,3 +8,9 @@ test "Verify Huffman Codebook 11 Trie decoding" {
     const sym = try huffman.decodeSymbol(&reader, &huffman.CB11_TRIE);
     try std.testing.expectEqual(@as(u16, 0), sym);
 }
+
+test "AUD-01: decodeEscape rejects unbounded escape prefix without panicking" {
+    const ones = [_]u8{ 0xFF, 0xFF, 0xFF, 0xFF };
+    var reader = huffman.BitReader.init(&ones);
+    try std.testing.expectError(error.InvalidEscapeSequence, huffman.decodeEscape(&reader));
+}

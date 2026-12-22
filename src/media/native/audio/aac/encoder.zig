@@ -176,13 +176,17 @@ pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
         }
         const max_val = @reduce(.Max, band_v_max);
 
-        if (max_val < 1e-4) {
+        if (!std.math.isFinite(max_val) or max_val < 1e-4) {
             sf[b] = prev_sf;
             @memset(quant[start..end], 0);
             continue;
         }
 
-        const raw_sf = @as(i32, @intFromFloat(@round(SF_OFFSET + 4.0 * @log2(max_val))));
+        const sf_f = @round(SF_OFFSET + 4.0 * @log2(max_val));
+        const raw_sf: i32 = if (std.math.isFinite(sf_f))
+            @intFromFloat(std.math.clamp(sf_f, 10.0, 240.0))
+        else
+            100;
         const target_sf: u8 = @intCast(std.math.clamp(raw_sf, 10, 240));
 
         // Allow full Huffman codebook range for band deltas (±60)
@@ -203,6 +207,7 @@ pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
         const v_threshold: V = @splat(0.01);
         const v_offset: V = @splat(0.4054);
         const v_zero_f: V = @splat(0.0);
+        const v_max_f: V = @splat(8191.0);
         const v_zero_i: VI = @splat(0);
         const v_max_i: VI = @splat(8191);
 
@@ -215,7 +220,7 @@ pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
             // x^0.75 = sqrt(x * sqrt(x)) using native hardware parallel square root
             const v_sqrt1 = @sqrt(v_scaled);
             const v_pow34 = @sqrt(v_scaled * v_sqrt1);
-            const v_q_float = v_pow34 + v_offset;
+            const v_q_float = @min(@max(v_pow34 + v_offset, v_zero_f), v_max_f);
             const v_q_int = @as(VI, @intFromFloat(v_q_float));
             const v_clamped = std.math.clamp(v_q_int, v_zero_i, v_max_i);
 

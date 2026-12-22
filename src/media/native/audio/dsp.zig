@@ -34,8 +34,7 @@ pub const ChannelLayout = enum {
         return switch (channels) {
             1 => .mono,
             2 => .stereo,
-            3 => .layout_2_1,
-            4 => .layout_3_0,
+            3, 4, 5 => .layout_3_0,
             6 => .surround_5_1,
             8 => .surround_7_1,
             else => if (channels >= 8) .surround_7_1 else if (channels >= 6) .surround_5_1 else .stereo,
@@ -259,10 +258,12 @@ pub const HermiteResampler = struct {
     has_prev: bool = false,
 
     pub fn init(in_rate: u32, out_rate: u32) HermiteResampler {
+        const safe_in = if (in_rate == 0) 48000 else in_rate;
+        const safe_out = if (out_rate == 0) 48000 else out_rate;
         return .{
-            .in_rate = in_rate,
-            .out_rate = out_rate,
-            .ratio = @as(f64, @floatFromInt(in_rate)) / @as(f64, @floatFromInt(out_rate)),
+            .in_rate = safe_in,
+            .out_rate = safe_out,
+            .ratio = @as(f64, @floatFromInt(safe_in)) / @as(f64, @floatFromInt(safe_out)),
             .phase = 0.0,
             .tail = @splat(0.0),
             .tail_len = 0,
@@ -329,20 +330,29 @@ pub const HermiteResampler = struct {
 
         // Maintain phase and carry unconsumed tail samples over to next call
         const consumed = @as(usize, @intFromFloat(self.phase));
-        self.phase -= @as(f64, @floatFromInt(consumed));
-
-        if (consumed > 0) {
-            self.prev_sample = self.getSample(input, consumed - 1);
+        if (consumed >= total_len) {
+            // When ratio > 3.0 (e.g. 192 kHz -> 48 kHz), phase can step past total_len.
+            // Preserve the fractional+integer overshoot relative to the next input buffer.
+            self.phase -= @as(f64, @floatFromInt(total_len));
+            self.prev_sample = self.getSample(input, total_len - 1);
             self.has_prev = true;
-        }
+            self.tail_len = 0;
+        } else {
+            self.phase -= @as(f64, @floatFromInt(consumed));
 
-        const remaining = total_len - consumed;
-        const copy_count = @min(remaining, self.tail.len);
-        var k: usize = 0;
-        while (k < copy_count) : (k += 1) {
-            self.tail[k] = self.getSample(input, consumed + k);
+            if (consumed > 0) {
+                self.prev_sample = self.getSample(input, consumed - 1);
+                self.has_prev = true;
+            }
+
+            const remaining = total_len - consumed;
+            const copy_count = @min(remaining, self.tail.len);
+            var k: usize = 0;
+            while (k < copy_count) : (k += 1) {
+                self.tail[k] = self.getSample(input, consumed + k);
+            }
+            self.tail_len = copy_count;
         }
-        self.tail_len = copy_count;
 
         return out_idx;
     }

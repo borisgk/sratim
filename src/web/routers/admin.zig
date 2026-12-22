@@ -78,5 +78,6 @@ pub fn route(
         return true;
     }
 
-    return false; // Matched /admin but not a specific route? Fallthrough or 404? Let's just return false.
+    try request.respond("Not Found", .{ .status = .not_found });
+    return true;
 }

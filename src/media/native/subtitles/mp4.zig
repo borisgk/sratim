@@ -2,6 +2,16 @@ const std = @import("std");
 const isobmff = @import("../isobmff.zig");
 const vtt = @import("vtt.zig");
 
+const MAX_MP4_SUB_SAMPLE_SIZE: u32 = 1024 * 1024;
+
+fn cleanMp4Sample(out: *std.ArrayList(u8), allocator: std.mem.Allocator, format: [4]u8, sample_data: []const u8) !void {
+    if (std.mem.eql(u8, &format, "wvtt")) {
+        try vtt.cleanWvttSample(out, allocator, sample_data);
+    } else {
+        try vtt.cleanMovText(out, allocator, sample_data);
+    }
+}
+
 /// Peeks a small sample of text from an MP4 subtitle stream for language detection.
 pub fn peekMp4SubtitleSample(
     allocator: std.mem.Allocator,
@@ -28,7 +38,7 @@ pub fn peekMp4SubtitleSample(
 
     var cues_collected: usize = 0;
     for (track.samples) |sample| {
-        if (sample.size == 0) continue;
+        if (sample.size == 0 or sample.size > MAX_MP4_SUB_SAMPLE_SIZE) continue;
 
         file_reader.seekTo(sample.offset) catch continue;
         const sample_data = allocator.alloc(u8, sample.size) catch continue;
@@ -37,7 +47,7 @@ pub fn peekMp4SubtitleSample(
         file_reader.interface.readSliceAll(sample_data) catch continue;
 
         text_buf.clearRetainingCapacity();
-        vtt.cleanMovText(&text_buf, allocator, sample_data) catch continue;
+        cleanMp4Sample(&text_buf, allocator, track.format, sample_data) catch continue;
         const trimmed = std.mem.trim(u8, text_buf.items, " \t\r\n");
         if (trimmed.len > 0) {
             if (sample_buf.items.len > 0) try sample_buf.append(allocator, ' ');
@@ -79,7 +89,7 @@ pub fn extractMp4SubtitlesVtt(
     defer text_buf.deinit(allocator);
 
     for (track.samples) |sample| {
-        if (sample.size == 0 or sample.end_sec < start_offset) continue;
+        if (sample.size == 0 or sample.size > MAX_MP4_SUB_SAMPLE_SIZE or sample.end_sec < start_offset) continue;
 
         try file_reader.seekTo(sample.offset);
         const sample_data = try allocator.alloc(u8, sample.size);
@@ -88,7 +98,7 @@ pub fn extractMp4SubtitlesVtt(
         try file_reader.interface.readSliceAll(sample_data);
 
         text_buf.clearRetainingCapacity();
-        try vtt.cleanMovText(&text_buf, allocator, sample_data);
+        try cleanMp4Sample(&text_buf, allocator, track.format, sample_data);
         const trimmed = std.mem.trim(u8, text_buf.items, " \t\r\n");
         if (trimmed.len > 0) {
             try vtt.formatVttTime(writer, sample.start_sec);

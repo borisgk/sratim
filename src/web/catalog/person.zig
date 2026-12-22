@@ -1,4 +1,5 @@
 const std = @import("std");
+const template_engine = @import("../../core/template.zig");
 const db_mod = @import("../../db/db.zig");
 const schema = @import("../../storage/schema.zig");
 const metadata_mod = @import("../../db/metadata.zig");
@@ -188,44 +189,24 @@ pub fn generatePersonHtml(
     }
     defer if (is_admin and refresh_btn_html.len > 0) allocator.free(refresh_btn_html);
 
-    var html = std.ArrayList(u8).empty;
-    defer html.deinit(allocator);
-    try html.appendSlice(allocator, template);
+    const escaped_role = try utils.escapeHtmlAlloc(allocator, role_str);
+    defer allocator.free(escaped_role);
 
-    const replacements = &[_][2][]const u8{
-        .{ "__INLINE_CSS__", global_css },
-        .{ "__PERSON_NAME__", escaped_person_name.items },
-        .{ "__PERSON_AVATAR_HTML__", avatar_html },
-        .{ "__PERSON_ROLE__", role_str },
-        .{ "__MOVIES_COUNT__", count_str },
-        .{ "__PERSON_META_HTML__", meta_html },
-        .{ "__PERSON_BIO_HTML__", bio_html },
-        .{ "__PERSON_REFRESH_BTN__", refresh_btn_html },
-        .{ "__PERSON_DIRECTED_SECTION__", directed_section_html },
-        .{ "__PERSON_LIBRARY_SECTION__", library_section_html },
-        .{ "__PERSON_STARRING_SECTION__", library_section_html },
-        .{ "__PERSON_SHOWS_SECTION__", "" },
-        .{ "__PERSON_FILMOGRAPHY_SECTION__", filmography_section_html },
-    };
-
-    var current_html = html.items;
-    for (replacements) |rep| {
-        const placeholder = rep[0];
-        const value = rep[1];
-        if (std.mem.indexOf(u8, current_html, placeholder)) |_| {
-            const replaced = try std.mem.replaceOwned(u8, allocator, current_html, placeholder, value);
-            if (current_html.ptr != html.items.ptr) {
-                allocator.free(current_html);
-            }
-            current_html = replaced;
-        }
-    }
-
-    if (current_html.ptr == html.items.ptr) {
-        return html.toOwnedSlice(allocator);
-    } else {
-        return current_html;
-    }
+    return try template_engine.render(allocator, template, .{
+        .INLINE_CSS = global_css,
+        .PERSON_NAME = escaped_person_name.items,
+        .PERSON_AVATAR_HTML = avatar_html,
+        .PERSON_ROLE = escaped_role,
+        .MOVIES_COUNT = count_str,
+        .PERSON_META_HTML = meta_html,
+        .PERSON_BIO_HTML = bio_html,
+        .PERSON_REFRESH_BTN = refresh_btn_html,
+        .PERSON_DIRECTED_SECTION = directed_section_html,
+        .PERSON_LIBRARY_SECTION = library_section_html,
+        .PERSON_STARRING_SECTION = library_section_html,
+        .PERSON_SHOWS_SECTION = "",
+        .PERSON_FILMOGRAPHY_SECTION = filmography_section_html,
+    });
 }
 
 fn determineRole(credits: []const schema.MovieCredit, known_for_department: ?[]const u8) []const u8 {
@@ -274,6 +255,11 @@ fn formatItemCount(allocator: std.mem.Allocator, movie_count: usize, show_count:
 
 fn renderAvatarHtml(allocator: std.mem.Allocator, profile_path: ?[]const u8, escaped_person_name: []const u8) ![]u8 {
     if (profile_path) |p| {
+        const safe_p_html = try utils.escapeHtmlAlloc(allocator, p);
+        defer allocator.free(safe_p_html);
+        const safe_p_js = try utils.escapeJsAttrAlloc(allocator, p);
+        defer allocator.free(safe_p_js);
+
         return std.fmt.allocPrint(allocator,
             \\<img class="person-avatar-large" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';fetch('/api/images/cache?path='+encodeURIComponent('{s}')).catch(()=>{{}});}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
             \\<div class="person-avatar-large-placeholder" style="display:none;">
@@ -282,7 +268,7 @@ fn renderAvatarHtml(allocator: std.mem.Allocator, profile_path: ?[]const u8, esc
             \\        <circle cx="12" cy="7" r="4"></circle>
             \\    </svg>
             \\</div>
-        , .{ p, escaped_person_name, p, p });
+        , .{ safe_p_html, escaped_person_name, safe_p_js, safe_p_js });
     } else {
         return allocator.dupe(u8,
             \\<div class="person-avatar-large-placeholder">
@@ -326,6 +312,8 @@ fn renderMetaHtml(allocator: std.mem.Allocator, details_opt: ?schema.PersonDetai
 
         if (det.imdb_id) |imdb| {
             if (imdb.len > 0) {
+                const safe_imdb = try utils.escapeHtmlAlloc(allocator, imdb);
+                defer allocator.free(safe_imdb);
                 const imdb_html = try std.fmt.allocPrint(allocator,
                     \\        <div class="person-meta-item">
                     \\            <a href="https://www.imdb.com/name/{s}" target="_blank" rel="noopener noreferrer" class="person-imdb-link" title="View on IMDb">
@@ -338,7 +326,7 @@ fn renderMetaHtml(allocator: std.mem.Allocator, details_opt: ?schema.PersonDetai
                     \\            </a>
                     \\        </div>
                     \\
-                , .{imdb});
+                , .{safe_imdb});
                 defer allocator.free(imdb_html);
                 try meta_items_buf.appendSlice(allocator, imdb_html);
             }
@@ -442,6 +430,9 @@ fn renderDirectedSection(
         return allocator.dupe(u8, "");
     }
 
+    const safe_person_name = try utils.escapeHtmlAlloc(allocator, person_name);
+    defer allocator.free(safe_person_name);
+
     return std.fmt.allocPrint(allocator,
         \\<div class="media-section">
         \\    <h2 class="section-title">Directed by {s}</h2>
@@ -449,7 +440,7 @@ fn renderDirectedSection(
         \\{s}
         \\    </div>
         \\</div>
-    , .{ person_name, directed_cards_buf.items });
+    , .{ safe_person_name, directed_cards_buf.items });
 }
 
 fn renderLibrarySection(
@@ -563,10 +554,12 @@ fn renderFilmographySection(
         try filmo_cards_buf.appendSlice(allocator, card_header);
 
         if (has_poster) {
+            const safe_poster = try utils.escapeHtmlAlloc(allocator, item.poster_path.?);
+            defer allocator.free(safe_poster);
             const poster_html = try std.fmt.allocPrint(allocator,
                 \\                <img class="poster-img" loading="lazy" alt="poster" src="https://image.tmdb.org/t/p/w342{s}" onerror="this.style.display='none';this.parentElement.classList.remove('has-poster');">
                 \\
-            , .{item.poster_path.?});
+            , .{safe_poster});
             defer allocator.free(poster_html);
             try filmo_cards_buf.appendSlice(allocator, poster_html);
         }

@@ -259,7 +259,13 @@ pub const LogsStorage = struct {
         defer self.readUnlock();
 
         var key_buf: [256]u8 = undefined;
-        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch return 0.0;
+        var heap_key: ?[]u8 = null;
+        defer if (heap_key) |hk| self.allocator.free(hk);
+
+        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch blk: {
+            heap_key = std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, movie_id }) catch return 0.0;
+            break :blk heap_key.?;
+        };
         if (self.playback_progress.get(key)) |pp| {
             return pp.position;
         }
@@ -290,7 +296,13 @@ pub const LogsStorage = struct {
         defer self.writeUnlock();
 
         var key_buf: [256]u8 = undefined;
-        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch return;
+        var heap_key: ?[]u8 = null;
+        defer if (heap_key) |hk| self.allocator.free(hk);
+
+        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, movie_id }) catch blk: {
+            heap_key = std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, movie_id }) catch return;
+            break :blk heap_key.?;
+        };
         if (self.playback_progress.fetchRemove(key)) |kv| {
             self.allocator.free(kv.key);
             var val = kv.value;
@@ -348,7 +360,13 @@ pub const LogsStorage = struct {
         defer self.readUnlock();
 
         var key_buf: [256]u8 = undefined;
-        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch return 0.0;
+        var heap_key: ?[]u8 = null;
+        defer if (heap_key) |hk| self.allocator.free(hk);
+
+        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch blk: {
+            heap_key = std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, episode_id }) catch return 0.0;
+            break :blk heap_key.?;
+        };
         if (self.episode_playback_progress.get(key)) |epp| {
             return epp.position;
         }
@@ -379,7 +397,13 @@ pub const LogsStorage = struct {
         defer self.writeUnlock();
 
         var key_buf: [256]u8 = undefined;
-        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch return;
+        var heap_key: ?[]u8 = null;
+        defer if (heap_key) |hk| self.allocator.free(hk);
+
+        const key = std.fmt.bufPrint(&key_buf, "{s}:{d}", .{ username, episode_id }) catch blk: {
+            heap_key = std.fmt.allocPrint(self.allocator, "{s}:{d}", .{ username, episode_id }) catch return;
+            break :blk heap_key.?;
+        };
         if (self.episode_playback_progress.fetchRemove(key)) |kv| {
             self.allocator.free(kv.key);
             var val = kv.value;

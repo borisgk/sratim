@@ -29,6 +29,10 @@ pub fn handleApiWatchEvent(request: *std.http.Server.Request, allocator: std.mem
     defer parsed.deinit();
 
     const payload = parsed.value;
+    if (!std.math.isFinite(payload.position) or !std.math.isFinite(payload.duration) or payload.position < 0.0 or payload.duration < 0.0) {
+        request.respond("Invalid position or duration", .{ .status = .bad_request }) catch return;
+        return;
+    }
     const target_movie_id = payload.movie_id orelse payload.id;
 
     if (target_movie_id) |movie_id| {

@@ -7,6 +7,13 @@ const streamer = @import("../../../media/streamer.zig");
 const config_mod = @import("../../../config.zig");
 const utils = @import("../../utils.zig");
 
+fn safeRuntimeMinutes(duration_sec: f64) u32 {
+    if (!std.math.isFinite(duration_sec) or duration_sec <= 0.0) return 0;
+    const mins = duration_sec / 60.0;
+    const max_u32: f64 = @floatFromInt(std.math.maxInt(u32));
+    return @intFromFloat(@min(mins, max_u32));
+}
+
 fn appendAudioTracksJson(
     allocator: std.mem.Allocator,
     out: *std.ArrayList(u8),
@@ -86,10 +93,11 @@ pub fn handleGetMovie(
 
     if (mov.duration_sec > 0.0 and mov.audio_tracks_json != null) {
         duration_sec = mov.duration_sec;
-        runtime = @as(u32, @intFromFloat(mov.duration_sec / 60.0));
+        runtime = safeRuntimeMinutes(mov.duration_sec);
         try audio_tracks_json.appendSlice(allocator, mov.audio_tracks_json.?);
-    } else if (common.resolveMediaPath(database, allocator, .{ .library_id = library_id, .file_path = file_path }) catch null) |resolved| {
-        defer allocator.free(resolved.resolved_path);
+    } else if (common.resolveMediaPath(database, allocator, .{ .library_id = library_id, .file_path = file_path }) catch null) |resolved_val| {
+        var resolved = resolved_val;
+        defer resolved.deinit(allocator);
         if (file_size == 0) {
             if (std.Io.Dir.cwd().statFile(io, resolved.resolved_path, .{}) catch null) |st| {
                 file_size = st.size;
@@ -103,7 +111,7 @@ pub fn handleGetMovie(
                 defer media_info.deinit(allocator);
                 if (media_info.duration > 0) {
                     duration_sec = media_info.duration;
-                    runtime = @as(u32, @intFromFloat(media_info.duration / 60.0));
+                    runtime = safeRuntimeMinutes(media_info.duration);
                 }
                 try appendAudioTracksJson(allocator, &audio_tracks_json, media_info.audio_tracks);
                 if (duration_sec > 0.0) {
@@ -264,22 +272,23 @@ pub fn handleGetShow(
         var tracks_slice: []const u8 = "null";
 
         if (ep.duration_sec > 0.0 and ep.audio_tracks_json != null) {
-            ep_runtime = @as(u32, @intFromFloat(ep.duration_sec / 60.0));
+            ep_runtime = safeRuntimeMinutes(ep.duration_sec);
             tracks_slice = ep.audio_tracks_json.?;
         } else if (probe_files and lib_opt != null) {
-            if (std.fs.path.join(allocator, &.{ lib_opt.?.path, ep.file_path }) catch null) |full_path| {
-                defer allocator.free(full_path);
+            if (common.resolveMediaPath(database, allocator, .{ .library_id = lib_opt.?.id, .file_path = ep.file_path }) catch null) |resolved_val| {
+                var resolved = resolved_val;
+                defer resolved.deinit(allocator);
                 if (ep_file_size == 0) {
-                    if (std.Io.Dir.cwd().statFile(io, full_path, .{}) catch null) |st| {
+                    if (std.Io.Dir.cwd().statFile(io, resolved.resolved_path, .{}) catch null) |st| {
                         ep_file_size = st.size;
                     }
                 }
-                if (allocator.dupeSentinel(u8, full_path, 0) catch null) |cp| {
+                if (allocator.dupeSentinel(u8, resolved.resolved_path, 0) catch null) |cp| {
                     defer allocator.free(cp);
                     if (streamer.getMediaInfoFast(allocator, io, cp) catch null) |media_info| {
                         defer media_info.deinit(allocator);
                         if (media_info.duration > 0) {
-                            ep_runtime = @as(u32, @intFromFloat(media_info.duration / 60.0));
+                            ep_runtime = safeRuntimeMinutes(media_info.duration);
                         }
                         try appendAudioTracksJson(allocator, &probed_tracks_json, media_info.audio_tracks);
                         if (media_info.duration > 0.0) {
@@ -382,10 +391,11 @@ pub fn handleGetEpisode(
 
     if (ep.duration_sec > 0.0 and ep.audio_tracks_json != null) {
         ep_duration_sec = ep.duration_sec;
-        ep_runtime = @as(u32, @intFromFloat(ep.duration_sec / 60.0));
+        ep_runtime = safeRuntimeMinutes(ep.duration_sec);
         try ep_audio_tracks_json.appendSlice(allocator, ep.audio_tracks_json.?);
-    } else if (common.resolveMediaPath(database, allocator, .{ .library_id = sh.library_id, .file_path = ep.file_path }) catch null) |resolved| {
-        defer allocator.free(resolved.resolved_path);
+    } else if (common.resolveMediaPath(database, allocator, .{ .library_id = sh.library_id, .file_path = ep.file_path }) catch null) |resolved_val| {
+        var resolved = resolved_val;
+        defer resolved.deinit(allocator);
 
         if (ep_file_size == 0) {
             if (std.Io.Dir.cwd().statFile(io, resolved.resolved_path, .{}) catch null) |st| {
@@ -399,7 +409,7 @@ pub fn handleGetEpisode(
                 defer media_info.deinit(allocator);
                 if (media_info.duration > 0) {
                     ep_duration_sec = media_info.duration;
-                    ep_runtime = @as(u32, @intFromFloat(media_info.duration / 60.0));
+                    ep_runtime = safeRuntimeMinutes(media_info.duration);
                 }
                 try appendAudioTracksJson(allocator, &ep_audio_tracks_json, media_info.audio_tracks);
                 if (ep_duration_sec > 0.0) {
