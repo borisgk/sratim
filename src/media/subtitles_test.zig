@@ -7,58 +7,58 @@ test "extractSubtitlesVtt native on MKV and MP4" {
     defer threaded.deinit();
     const io = threaded.io();
 
-    // 1. Test native mode on MP4
+    // 1. Test native mode on MP4 (mov_text)
     {
         var aw = std.Io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/test_subs.mp4", 2, 0.0, .native);
+        try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/fixtures/subs_movtext.mp4", 2, 0.0, .native);
         const vtt = aw.written();
         try std.testing.expect(std.mem.startsWith(u8, vtt, "WEBVTT\n\n"));
-        try std.testing.expect(std.mem.indexOf(u8, vtt, "Hello MP4 Subtitles!") != null);
+        try std.testing.expect(std.mem.indexOf(u8, vtt, "Hello Synthetic Subtitles!") != null);
     }
 
-    // 2. Test native mode on MKV
+    // 2. Test native mode on MKV (SRT track 1, stream 2)
     {
         var aw = std.Io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/test_sync.mkv", 2, 0.0, .native);
+        try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/fixtures/subs_multi.mkv", 2, 0.0, .native);
         const vtt = aw.written();
         try std.testing.expect(std.mem.startsWith(u8, vtt, "WEBVTT\n\n"));
-        try std.testing.expect(std.mem.indexOf(u8, vtt, "SRT: 1.0s to 3.0s") != null);
+        try std.testing.expect(std.mem.indexOf(u8, vtt, "Hello Synthetic Subtitles!") != null);
     }
 
     // 3. Test strict error handling in native mode (invalid stream index fails without falling back)
     {
         var aw = std.Io.Writer.Allocating.init(allocator);
         defer aw.deinit();
-        const res = subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/test_subs.mp4", 99, 0.0, .native);
+        const res = subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, "tests/fixtures/subs_movtext.mp4", 99, 0.0, .native);
         try std.testing.expectError(error.NoSubtitleStreamsFound, res);
     }
 
-    // 4. Test e2e native subtitle extraction on Ludwig S02E01 (both tracks)
+    // 4. Test e2e native subtitle extraction on multi-track MKV (SRT SDH stream 3 & ASS stream 4)
     {
-        const ludwig_path = "/Users/borisk/Movies/Sratim/Shows/Ludwig/Ludwig 2024 S02E01 1080p WEB-DL HEVC x265-RMTeam.mkv";
+        const mkv_path = "tests/fixtures/subs_multi.mkv";
 
-        // Track 1 (Stream 2)
+        // Track 2 (Stream 3: English SDH SRT)
         {
             var aw = std.Io.Writer.Allocating.init(allocator);
             defer aw.deinit();
-            try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, ludwig_path, 2, 0.0, .native);
+            try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, mkv_path, 3, 0.0, .native);
             const vtt = aw.written();
             try std.testing.expect(std.mem.startsWith(u8, vtt, "WEBVTT\n\n"));
             try std.testing.expect(std.mem.indexOf(u8, vtt, "-->") != null);
-            try std.testing.expect(vtt.len > 10000);
+            try std.testing.expect(std.mem.indexOf(u8, vtt, "[MUSIC PLAYING] Hello SDH Subtitles!") != null);
         }
 
-        // Track 2 (Stream 3 SDH)
+        // Track 3 (Stream 4: Hebrew ASS)
         {
             var aw = std.Io.Writer.Allocating.init(allocator);
             defer aw.deinit();
-            try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, ludwig_path, 3, 0.0, .native);
+            try subtitles.extractSubtitlesVtt(allocator, io, &aw.writer, mkv_path, 4, 0.0, .native);
             const vtt = aw.written();
             try std.testing.expect(std.mem.startsWith(u8, vtt, "WEBVTT\n\n"));
             try std.testing.expect(std.mem.indexOf(u8, vtt, "-->") != null);
-            try std.testing.expect(vtt.len > 10000);
+            try std.testing.expect(std.mem.indexOf(u8, vtt, "ASS: 1.0s to 3.0s") != null);
         }
     }
 }

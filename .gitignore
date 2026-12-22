@@ -23,6 +23,9 @@ sync*
 .vscode/
 tests/*.mkv
 tests/*.mp4
+!tests/fixtures/
+!tests/fixtures/*.mkv
+!tests/fixtures/*.mp4
 tests/e2e-report/
 node_modules/
 test-results/

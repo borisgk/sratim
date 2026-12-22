@@ -264,6 +264,9 @@ test {
     _ = @import("web/handlers/analytics_admin_test.zig");
     _ = @import("web/handlers/show.zig");
     _ = @import("web/handlers/show_test.zig");
+    _ = @import("web/handlers/auth.zig");
+    _ = @import("web/handlers/api_v1/auth.zig");
+    _ = @import("web/handlers/player/raw.zig");
     _ = @import("web/catalog/cards_test.zig");
     if (build_options.test_audio) {
         _ = @import("media/native/audio/test_ac3_mkv.zig");

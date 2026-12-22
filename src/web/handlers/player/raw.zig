@@ -79,7 +79,6 @@ pub fn handleRawPlay(
                     .{ .name = "content-type", .value = content_type },
                     .{ .name = "accept-ranges", .value = "bytes" },
                     .{ .name = "access-control-allow-origin", .value = "*" },
-                    .{ .name = "content-length", .value = "0" },
                 },
             });
         }
@@ -139,9 +138,7 @@ pub fn handleRawPlay(
     const chunk_size = range_end - range_start + 1;
 
     const content_range = try std.fmt.allocPrint(allocator, "bytes {d}-{d}/{d}", .{ range_start, range_end, file_size });
-    const content_length_str = try std.fmt.allocPrint(allocator, "{d}", .{chunk_size});
     defer allocator.free(content_range);
-    defer allocator.free(content_length_str);
 
     var extra_headers = std.ArrayList(std.http.Header).empty;
     defer extra_headers.deinit(allocator);
@@ -149,42 +146,198 @@ pub fn handleRawPlay(
     try extra_headers.append(allocator, .{ .name = "content-type", .value = content_type });
     try extra_headers.append(allocator, .{ .name = "accept-ranges", .value = "bytes" });
     try extra_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = "*" });
-    try extra_headers.append(allocator, .{ .name = "content-length", .value = content_length_str });
 
     if (is_partial) {
         try extra_headers.append(allocator, .{ .name = "content-range", .value = content_range });
     }
 
-    if (request.head.method == .HEAD) {
-        try request.respond("", .{
-            .status = if (is_partial) .partial_content else .ok,
-            .extra_headers = extra_headers.items,
-        });
-        return;
-    }
-
     var resp = try request.respondStreaming(resp_buf, .{
+        .content_length = chunk_size,
         .respond_options = .{
             .status = if (is_partial) .partial_content else .ok,
             .extra_headers = extra_headers.items,
         },
     });
 
+    if (request.head.method == .HEAD) {
+        try resp.http_protocol_output.flush();
+        return;
+    }
+
     var remaining = chunk_size;
     var current_offset = range_start;
     var buffer: [32768]u8 = undefined;
     while (remaining > 0) {
         const to_read = @min(remaining, buffer.len);
+        const bytes_read = file.readPositionalAll(io, buffer[0..to_read], current_offset) catch return error.FileReadFailed;
+        if (bytes_read == 0) return error.UnexpectedEof;
 
-        // Use readPositionalAll which returns number of bytes read (or handles short reads)
-        // Wait, readPositionalAll returns usize
-        const bytes_read = file.readPositionalAll(io, buffer[0..to_read], current_offset) catch break;
-        if (bytes_read == 0) break;
-
-        resp.writer.writeAll(buffer[0..bytes_read]) catch break;
+        try resp.writer.writeAll(buffer[0..bytes_read]);
         remaining -= bytes_read;
         current_offset += bytes_read;
     }
 
-    resp.end() catch {};
+    try resp.end();
+}
+
+fn countHeaderOccurrences(headers: []const u8, needle: []const u8) usize {
+    var count: usize = 0;
+    var pos: usize = 0;
+    while (std.mem.indexOfPos(u8, headers, pos, needle)) |idx| {
+        count += 1;
+        pos = idx + needle.len;
+    }
+    return count;
+}
+
+fn runRawPlayRequest(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    database: *db_mod.Database,
+    raw_http_request: []const u8,
+) ![]u8 {
+    var in_reader = std.Io.Reader.fixed(raw_http_request);
+    var out_writer = std.Io.Writer.Allocating.init(allocator);
+    errdefer out_writer.deinit();
+
+    var http_server = std.http.Server.init(&in_reader, &out_writer.writer);
+    var req = try http_server.receiveHead();
+
+    var resp_buf: [4096]u8 = undefined;
+    try handleRawPlay(&req, allocator, database, &resp_buf, io);
+
+    return try out_writer.toOwnedSlice();
+}
+
+test "handleRawPlay emits single content-length without chunked encoding for GET, Range, HEAD, and empty files" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const test_dir = "tmp/test_raw_play";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, test_dir) catch {};
+
+    const payload = "0123456789";
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = test_dir ++ "/sample.mp4", .data = payload });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = test_dir ++ "/empty.mp4", .data = "" });
+
+    var storage = db_mod.engine.SratimStorage.init(
+        allocator,
+        io,
+        test_dir ++ "/sratim.json",
+        test_dir ++ "/sratim.wal",
+        test_dir ++ "/persons",
+    );
+    defer storage.deinit();
+
+    const lib = try storage.addLibrary("Test Movies", test_dir, .Movies);
+    const movie_id = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = lib.id,
+        .file_path = "sample.mp4",
+        .clean_name = "sample",
+        .file_size = payload.len,
+    });
+    const empty_id = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = lib.id,
+        .file_path = "empty.mp4",
+        .clean_name = "empty",
+        .file_size = 0,
+    });
+
+    var database = db_mod.Database{ .catalog = &storage, .logs = null };
+
+    // 1. GET full file -> 200 OK, single content-length: 10, no transfer-encoding, raw body
+    {
+        const req_str = try std.fmt.allocPrint(allocator, "GET /api/v1/play?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{movie_id});
+        defer allocator.free(req_str);
+        const resp = try runRawPlayRequest(allocator, io, &database, req_str);
+        defer allocator.free(resp);
+
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+        try std.testing.expectEqual(@as(usize, 1), countHeaderOccurrences(head, "content-length:"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-length: 10\r\n") != null or std.mem.endsWith(u8, head, "content-length: 10"));
+        try std.testing.expectEqual(@as(usize, 0), countHeaderOccurrences(head, "transfer-encoding:"));
+        try std.testing.expectEqualStrings(payload, body);
+    }
+
+    // 2. GET Range -> 206 Partial Content, single content-length: 4, no transfer-encoding, exact 4 raw bytes
+    {
+        const req_str = try std.fmt.allocPrint(allocator, "GET /api/v1/play?id={d} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-5\r\n\r\n", .{movie_id});
+        defer allocator.free(req_str);
+        const resp = try runRawPlayRequest(allocator, io, &database, req_str);
+        defer allocator.free(resp);
+
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 206 Partial Content\r\n"));
+        try std.testing.expectEqual(@as(usize, 1), countHeaderOccurrences(head, "content-length:"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-length: 4") != null);
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-range: bytes 2-5/10") != null);
+        try std.testing.expectEqual(@as(usize, 0), countHeaderOccurrences(head, "transfer-encoding:"));
+        try std.testing.expectEqualStrings("2345", body);
+    }
+
+    // 3. HEAD full file -> 200 OK, single content-length: 10, no transfer-encoding, empty body
+    {
+        const req_str = try std.fmt.allocPrint(allocator, "HEAD /api/v1/play?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{movie_id});
+        defer allocator.free(req_str);
+        const resp = try runRawPlayRequest(allocator, io, &database, req_str);
+        defer allocator.free(resp);
+
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+        try std.testing.expectEqual(@as(usize, 1), countHeaderOccurrences(head, "content-length:"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-length: 10") != null);
+        try std.testing.expectEqual(@as(usize, 0), countHeaderOccurrences(head, "transfer-encoding:"));
+        try std.testing.expectEqualStrings("", body);
+    }
+
+    // 4. HEAD Range -> 206 Partial Content, single content-length: 4, no transfer-encoding, empty body
+    {
+        const req_str = try std.fmt.allocPrint(allocator, "HEAD /api/v1/play?id={d} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2-5\r\n\r\n", .{movie_id});
+        defer allocator.free(req_str);
+        const resp = try runRawPlayRequest(allocator, io, &database, req_str);
+        defer allocator.free(resp);
+
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 206 Partial Content\r\n"));
+        try std.testing.expectEqual(@as(usize, 1), countHeaderOccurrences(head, "content-length:"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-length: 4") != null);
+        try std.testing.expectEqual(@as(usize, 0), countHeaderOccurrences(head, "transfer-encoding:"));
+        try std.testing.expectEqualStrings("", body);
+    }
+
+    // 5. GET 0-byte file -> 200 OK, single content-length: 0, no transfer-encoding, empty body
+    {
+        const req_str = try std.fmt.allocPrint(allocator, "GET /api/v1/play?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{empty_id});
+        defer allocator.free(req_str);
+        const resp = try runRawPlayRequest(allocator, io, &database, req_str);
+        defer allocator.free(resp);
+
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+        try std.testing.expectEqual(@as(usize, 1), countHeaderOccurrences(head, "content-length:"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-length: 0") != null);
+        try std.testing.expectEqual(@as(usize, 0), countHeaderOccurrences(head, "transfer-encoding:"));
+        try std.testing.expectEqualStrings("", body);
+    }
 }
