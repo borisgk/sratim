@@ -10,6 +10,7 @@ comptime {
 test "SratimStorage: CRUD, concurrency, and snapshot roundtrip" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
 
     const snap_path = "tmp/test_sratim.json";
     const wal_path = "tmp/test_sratim.wal";
@@ -115,6 +116,7 @@ test "SratimStorage: CRUD, concurrency, and snapshot roundtrip" {
 test "SratimStorage: renameLibrary updates name, preserves snapshot, and validates inputs" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
 
     const snap_path = "tmp/test_rename_lib.json";
     const wal_path = "tmp/test_rename_lib.wal";
@@ -167,6 +169,7 @@ test "SratimStorage: renameLibrary updates name, preserves snapshot, and validat
 test "SratimStorage: Credits, Persons, and filmography lookups" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
 
     const snap_path = "tmp/test_credits.json";
     const wal_path = "tmp/test_credits.wal";
@@ -285,6 +288,7 @@ test "SratimStorage: Credits, Persons, and filmography lookups" {
 test "SratimStorage: Credits backfill tracking and querying" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
 
     const snap_path = "tmp/test_backfill.json";
     const wal_path = "tmp/test_backfill.wal";
@@ -376,6 +380,7 @@ test "SratimStorage: Credits backfill tracking and querying" {
 test "LogsStorage: Progress, logs, and recently watched" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
 
     const snap_path = "tmp/test_logs.json";
     const wal_path = "tmp/test_logs.wal";
