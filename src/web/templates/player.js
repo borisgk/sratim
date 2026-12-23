@@ -435,8 +435,12 @@
 
                     function evictOldBuffer(aggressive = false) {
                         if (isEvicting || !sourceBuffer || sourceBuffer.updating || isAppending || sourceBuffer.buffered.length === 0) return false;
-                        const retainPast = aggressive ? 2 : 30;
-                        const minThreshold = aggressive ? 1 : 5;
+                        const bufferedEnd = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
+                        const forwardAhead = bufferedEnd - video.currentTime;
+                        // Keep >= 12s behind currentTime so MSE coded-frame removal never evicts an active 10s GOP
+                        // (e.g. x264 keyint=250). Only tighten to 4s if forward buffer is critically low (<6s) on 4K streams.
+                        const retainPast = aggressive ? (forwardAhead < 6 ? 4 : 12) : 30;
+                        const minThreshold = aggressive ? 2 : 5;
                         const evictUpTo = video.currentTime - retainPast;
                         if (evictUpTo > minThreshold && sourceBuffer.buffered.start(0) < evictUpTo - minThreshold) {
                             isEvicting = true;
