@@ -5,9 +5,11 @@ const tmdb_client = @import("../../media/tmdb/client.zig");
 const utils = @import("../utils.zig");
 pub const global_css: []const u8 = @embedFile("../style.css");
 pub const favicon_ico = @embedFile("../favicon.ico");
-pub const font_inter = @embedFile("../fonts/inter.woff2");
-pub const font_outfit = @embedFile("../fonts/outfit.woff2");
-pub const font_heebo_hebrew = @embedFile("../fonts/heebo-hebrew.woff2");
+pub const font_rubik_latin = @embedFile("../fonts/rubik-latin.woff2");
+pub const font_rubik_latin_ext = @embedFile("../fonts/rubik-latin-ext.woff2");
+pub const font_rubik_hebrew = @embedFile("../fonts/rubik-hebrew.woff2");
+pub const font_rubik_cyrillic = @embedFile("../fonts/rubik-cyrillic.woff2");
+pub const font_rubik_cyrillic_ext = @embedFile("../fonts/rubik-cyrillic-ext.woff2");
 pub const bg_movies = @embedFile("../assets/movies.png");
 pub const bg_shows = @embedFile("../assets/shows.png");
 pub const bg_other = @embedFile("../assets/other.png");
@@ -41,38 +43,25 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
         return true;
     }
 
-    // Route: Fonts
-    if (std.mem.startsWith(u8, target, "/fonts/inter.woff2")) {
-        try request.respond(font_inter, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "font/woff2" },
-                .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
-            },
-        });
-        return true;
-    }
-
-    if (std.mem.startsWith(u8, target, "/fonts/outfit.woff2")) {
-        try request.respond(font_outfit, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "font/woff2" },
-                .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
-            },
-        });
-        return true;
-    }
-
-    if (std.mem.startsWith(u8, target, "/fonts/heebo-hebrew.woff2")) {
-        try request.respond(font_heebo_hebrew, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "font/woff2" },
-                .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
-            },
-        });
-        return true;
+    // Route: Fonts (Rubik variable subsets — Latin, Latin-Ext, Hebrew, Cyrillic, Cyrillic-Ext)
+    const font_routes = [_]struct { path: []const u8, data: []const u8 }{
+        .{ .path = "/fonts/rubik-latin.woff2", .data = font_rubik_latin },
+        .{ .path = "/fonts/rubik-latin-ext.woff2", .data = font_rubik_latin_ext },
+        .{ .path = "/fonts/rubik-hebrew.woff2", .data = font_rubik_hebrew },
+        .{ .path = "/fonts/rubik-cyrillic.woff2", .data = font_rubik_cyrillic },
+        .{ .path = "/fonts/rubik-cyrillic-ext.woff2", .data = font_rubik_cyrillic_ext },
+    };
+    inline for (font_routes) |fr| {
+        if (std.mem.startsWith(u8, target, fr.path)) {
+            try request.respond(fr.data, .{
+                .status = .ok,
+                .extra_headers = &.{
+                    .{ .name = "content-type", .value = "font/woff2" },
+                    .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
+                },
+            });
+            return true;
+        }
     }
 
     // Route: Asset images

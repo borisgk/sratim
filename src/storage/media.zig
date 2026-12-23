@@ -1,6 +1,11 @@
 pub const library = @import("media/library.zig");
 pub const movies = @import("media/movies.zig");
 pub const shows = @import("media/shows.zig");
+pub const recent = @import("media/recent.zig");
+
+pub const RecentlyAddedKind = recent.RecentlyAddedKind;
+pub const RecentlyAddedItem = recent.RecentlyAddedItem;
+pub const getRecentlyAdded = recent.getRecentlyAdded;
 
 // Library operations
 pub const addLibrary = library.addLibrary;

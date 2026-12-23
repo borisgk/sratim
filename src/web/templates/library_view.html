@@ -37,8 +37,6 @@
             <input type="text" id="search-input" class="search-input" placeholder="Search movies, actors, directors..." autocomplete="off">
         </div>
 
-        __RECENTLY_ADDED_SECTION__
-
         <div class="grid" id="movie-grid">
             __MOVIE_CARDS__
             <div id="no-results" class="no-results">No movies found matching your search.</div>
@@ -68,7 +66,7 @@
     <!-- Manual TMDB ID Modal -->
     <div id="manual-id-modal" class="modal-overlay">
         <div class="modal-card" style="max-width: 440px; width: 100%; padding: 28px; background: rgba(18, 18, 26, 0.95); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 24px; backdrop-filter: blur(16px); color: #fff;">
-            <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.5rem; margin-bottom: 8px;">Set TMDB ID</h2>
+            <h2 style="font-family: 'Rubik', sans-serif; font-size: 1.5rem; margin-bottom: 8px;">Set TMDB ID</h2>
             <p id="current-tmdb-id-text" style="color: #9ca3af; font-size: 0.9rem; margin-bottom: 20px;">Current TMDB ID: None</p>
             <form id="manual-id-form">
                 <input type="hidden" id="manual-id-movie-id">
@@ -88,7 +86,7 @@
     <div id="rename-lib-modal" class="modal-overlay">
         <div class="modal-card" style="max-width: 440px; width: 100%; padding: 28px; background: rgba(18, 18, 26, 0.95); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 24px; backdrop-filter: blur(16px); color: #fff;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.5rem; margin: 0;">Rename Library</h2>
+                <h2 style="font-family: 'Rubik', sans-serif; font-size: 1.5rem; margin: 0;">Rename Library</h2>
                 <button type="button" class="close-btn" id="rename-lib-close-btn" aria-label="Close modal" style="background: none; border: none; color: #9ca3af; cursor: pointer; display: flex; align-items: center; padding: 4px;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="20" height="20">
                         <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -114,7 +112,7 @@
     <div id="delete-lib-modal" class="modal-overlay">
         <div class="modal-card" style="max-width: 440px; width: 100%; padding: 28px; background: rgba(18, 18, 26, 0.95); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 24px; backdrop-filter: blur(16px); color: #fff;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                <h2 style="font-family: 'Outfit', sans-serif; font-size: 1.5rem; margin: 0; color: #f87171;">Delete Library</h2>
+                <h2 style="font-family: 'Rubik', sans-serif; font-size: 1.5rem; margin: 0; color: #f87171;">Delete Library</h2>
                 <button type="button" class="close-btn" id="delete-lib-close-btn" aria-label="Close modal" style="background: none; border: none; color: #9ca3af; cursor: pointer; display: flex; align-items: center; padding: 4px;">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="20" height="20">
                         <line x1="18" y1="6" x2="6" y2="18"></line>
@@ -135,20 +133,11 @@
         const searchInput = document.getElementById('search-input');
         const items = document.querySelectorAll('#movie-grid .movie-item');
         const noResults = document.getElementById('no-results');
-        const recentSection = document.getElementById('recently-added-section');
-        const allMoviesHeader = document.querySelector('.media-section-header');
 
         if (searchInput) {
             searchInput.addEventListener('input', (e) => {
                 const query = e.target.value.toLowerCase().trim();
                 let hasMatches = false;
-
-                if (recentSection) {
-                    recentSection.style.display = query === '' ? '' : 'none';
-                }
-                if (allMoviesHeader) {
-                    allMoviesHeader.style.display = query === '' ? '' : 'none';
-                }
 
                 items.forEach(item => {
                     const card = item.querySelector('.movie-card');

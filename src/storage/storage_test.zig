@@ -1639,5 +1639,79 @@ test "STOR-04: Concurrent SratimStorage snapshots serialize cleanly without raci
     try testing.expectEqual(@as(usize, 1), restored.countMovies());
 }
 
+test "SratimStorage: getRecentlyAdded interleaves movies and smart-groups TV shows" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    try std.Io.Dir.cwd().createDirPath(testing.io, "tmp");
+
+    const snap_path = "tmp/test_recent_added.json";
+    const wal_path = "tmp/test_recent_added.wal";
+    const persons_dir = "tmp/test_recent_added_persons";
+    defer std.Io.Dir.cwd().deleteFile(testing.io, snap_path) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, wal_path) catch {};
+    defer std.Io.Dir.cwd().deleteTree(testing.io, persons_dir) catch {};
+
+    var storage = engine.SratimStorage.init(allocator, testing.io, snap_path, wal_path, persons_dir);
+    defer storage.deinit();
+
+    const mov_lib = try storage.addLibrary("Movies", "/movies", .Movies);
+    const show_lib = try storage.addLibrary("TV Shows", "/shows", .Shows);
+    const other_lib = try storage.addLibrary("Personal", "/other", .Other);
+
+    // 1. Movie added at t = 150_000
+    _ = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = mov_lib.id,
+        .file_path = "/movies/Arrival.mkv",
+        .clean_name = "Arrival",
+        .title = "Arrival",
+        .release_date = "2016-11-11",
+        .added_at = 150_000,
+    });
+    // .Other library movie should NOT appear in Recently Added
+    _ = try storage.addOrUpdateMovie(.{
+        .id = 0,
+        .library_id = other_lib.id,
+        .file_path = "/other/clip.mp4",
+        .clean_name = "Clip",
+        .added_at = 999_999,
+    });
+
+    // 2. Show A: single new episode added at t = 300_000 (after older S1 episode >24h earlier at t = 100_000) -> "S2 E06"
+    const show_a = try storage.addOrUpdateShow(.{ .id = 0, .library_id = show_lib.id, .path = "/shows/Severance", .title = "Severance" });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_a, .file_path = "/shows/Severance/S01E01.mkv", .season = 1, .episode = 1, .added_at = 100_000 });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_a, .file_path = "/shows/Severance/S02E06.mkv", .season = 2, .episode = 6, .added_at = 300_000 });
+
+    // 3. Show B: full season drop (3 episodes of Season 2 within 24h around t = 250_000) -> "Season 2"
+    const show_b = try storage.addOrUpdateShow(.{ .id = 0, .library_id = show_lib.id, .path = "/shows/Andor", .title = "Andor" });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_b, .file_path = "/shows/Andor/S02E01.mkv", .season = 2, .episode = 1, .added_at = 249_990 });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_b, .file_path = "/shows/Andor/S02E02.mkv", .season = 2, .episode = 2, .added_at = 249_995 });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_b, .file_path = "/shows/Andor/S02E03.mkv", .season = 2, .episode = 3, .added_at = 250_000 });
+
+    // 4. Show C: multi-season drop (S1 + S2 added together at t = 200_000) -> "2 Seasons"
+    const show_c = try storage.addOrUpdateShow(.{ .id = 0, .library_id = show_lib.id, .path = "/shows/Dark", .title = "Dark" });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_c, .file_path = "/shows/Dark/S01E01.mkv", .season = 1, .episode = 1, .added_at = 199_995 });
+    _ = try storage.addOrUpdateEpisode(.{ .id = 0, .show_id = show_c, .file_path = "/shows/Dark/S02E01.mkv", .season = 2, .episode = 1, .added_at = 200_000 });
+
+    const recent = try storage.getRecentlyAdded(allocator, 10);
+    defer {
+        for (recent) |*r| {
+            var mut = r.*;
+            mut.deinit(allocator);
+        }
+        allocator.free(recent);
+    }
+
+    try testing.expectEqual(@as(usize, 4), recent.len);
+    try testing.expectEqualStrings("Severance", recent[0].title);
+    try testing.expectEqualStrings("S2 E06", recent[0].badge);
+    try testing.expectEqualStrings("Andor", recent[1].title);
+    try testing.expectEqualStrings("Season 2", recent[1].badge);
+    try testing.expectEqualStrings("Dark", recent[2].title);
+    try testing.expectEqualStrings("2 Seasons", recent[2].badge);
+    try testing.expectEqualStrings("Arrival", recent[3].title);
+    try testing.expectEqualStrings("2016", recent[3].badge);
+}
+
 
 

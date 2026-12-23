@@ -30,11 +30,14 @@ pub fn generateHtml(
     var cards_buf = std.ArrayList(u8).empty;
     defer cards_buf.deinit(allocator);
 
+    var sidebar_libs_buf = std.ArrayList(u8).empty;
+    defer sidebar_libs_buf.deinit(allocator);
+
     if (libraries.len == 0) {
         try cards_buf.appendSlice(allocator,
             \\            <div class="empty-state">
             \\                <h3>No Libraries Configured</h3>
-            \\                <p>Get started by adding a media folder. Click the '+' button in the bottom right corner.</p>
+            \\                <p>Get started by adding a media folder using the "Add Library" button in the sidebar.</p>
             \\            </div>
         );
     } else {
@@ -45,19 +48,42 @@ pub fn generateHtml(
                 .Other => "/assets/other.png",
             };
 
-            const card_start = try std.fmt.allocPrint(allocator, "            <a href=\"/library?id={d}\" class=\"library-card\" style=\"background-image: linear-gradient(to top, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.4) 50%, rgba(0,0,0,0.1) 100%), url('{s}');\">\n", .{ lib.id, bg_image });
+            const card_start = try std.fmt.allocPrint(allocator, "            <a href=\"/library?id={d}\" class=\"library-card\" data-name=\"", .{lib.id});
             defer allocator.free(card_start);
             try cards_buf.appendSlice(allocator, card_start);
+            try utils.escapeHtml(&cards_buf, allocator, lib.name);
+            const card_bg = try std.fmt.allocPrint(allocator, "\" style=\"background-image: linear-gradient(to top, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.4) 50%, rgba(0,0,0,0.1) 100%), url('{s}');\">\n", .{bg_image});
+            defer allocator.free(card_bg);
+            try cards_buf.appendSlice(allocator, card_bg);
 
             try cards_buf.appendSlice(allocator, "                <div class=\"card-top\">\n                    <div class=\"card-info\">\n                        <h3 class=\"library-title\">");
             try utils.escapeHtml(&cards_buf, allocator, lib.name);
             try cards_buf.appendSlice(allocator, "</h3>\n                    </div>\n                </div>\n                <div class=\"card-bottom\">\n                    <span class=\"type-badge\">");
             try cards_buf.appendSlice(allocator, lib.lib_type.toString());
             try cards_buf.appendSlice(allocator, "</span>\n                </div>\n            </a>\n");
+
+            // Sidebar library navigation link
+            const icon_class = switch (lib.lib_type) {
+                .Movies => "movies",
+                .Shows => "shows",
+                .Other => "other",
+            };
+            const icon_svg = switch (lib.lib_type) {
+                .Movies => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"18\" height=\"18\"><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" rx=\"2.18\" ry=\"2.18\"/><line x1=\"7\" y1=\"2\" x2=\"7\" y2=\"22\"/><line x1=\"17\" y1=\"2\" x2=\"17\" y2=\"22\"/><line x1=\"2\" y1=\"12\" x2=\"22\" y2=\"12\"/><line x1=\"2\" y1=\"7\" x2=\"7\" y2=\"7\"/><line x1=\"2\" y1=\"17\" x2=\"7\" y2=\"17\"/><line x1=\"17\" y1=\"17\" x2=\"22\" y2=\"17\"/><line x1=\"17\" y1=\"7\" x2=\"22\" y2=\"7\"/></svg>",
+                .Shows => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"18\" height=\"18\"><rect x=\"2\" y=\"7\" width=\"20\" height=\"15\" rx=\"2\" ry=\"2\"/><polyline points=\"17 2 12 7 7 2\"/></svg>",
+                .Other => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"18\" height=\"18\"><path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/></svg>",
+            };
+            const nav_start = try std.fmt.allocPrint(allocator, "                        <a href=\"/library?id={d}\" class=\"hub-nav-item\">\n                            <span class=\"hub-nav-item-main\">\n                                <span class=\"hub-nav-icon {s}\">{s}</span>\n                                <span class=\"hub-nav-item-text\">", .{ lib.id, icon_class, icon_svg });
+            defer allocator.free(nav_start);
+            try sidebar_libs_buf.appendSlice(allocator, nav_start);
+            try utils.escapeHtml(&sidebar_libs_buf, allocator, lib.name);
+            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                            </span>\n                            <span class=\"hub-nav-badge\">");
+            try sidebar_libs_buf.appendSlice(allocator, lib.lib_type.toString());
+            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                        </a>\n");
         }
     }
 
-    // Generate Recently Watched section for movies and episodes
+    // Generate Continue Watching section for movies and episodes
     var recently_watched_section_buf = std.ArrayList(u8).empty;
     defer recently_watched_section_buf.deinit(allocator);
 
@@ -123,24 +149,89 @@ pub fn generateHtml(
 
     if (recent_count > 0) {
         try recently_watched_section_buf.appendSlice(allocator,
-            \\<div id="recently-watched-section" class="media-section" style="margin-top: 40px;">
-            \\    <h2 class="section-title">Recently Watched</h2>
-            \\    <div class="horizontal-scroll-row">
+            \\<section id="recently-watched-section" class="hub-section">
+            \\    <div class="hub-section-header">
+            \\        <div>
+            \\            <h2 class="hub-section-title">Continue Watching</h2>
+            \\            <p class="hub-section-subtitle">Pick up right where you left off across movies and episodes.</p>
+            \\        </div>
+            \\    </div>
+            \\    <div class="hub-poster-grid">
         );
         try recently_watched_section_buf.appendSlice(allocator, recent_cards_buf.items);
         try recently_watched_section_buf.appendSlice(allocator,
             \\    </div>
-            \\</div>
+            \\</section>
+        );
+    }
+
+    // Generate Recently Added section (Movies + smartly-grouped TV Shows)
+    var recently_added_section_buf = std.ArrayList(u8).empty;
+    defer recently_added_section_buf.deinit(allocator);
+
+    const recently_added = cat.getRecentlyAdded(allocator, 10) catch &.{};
+    defer {
+        for (recently_added) |*ra| {
+            var mut = ra.*;
+            mut.deinit(allocator);
+        }
+        if (recently_added.len > 0) allocator.free(recently_added);
+    }
+
+    if (recently_added.len > 0) {
+        try recently_added_section_buf.appendSlice(allocator,
+            \\<section id="recently-added-section" class="hub-section">
+            \\    <div class="hub-section-header">
+            \\        <div>
+            \\            <h2 class="hub-section-title">Recently Added</h2>
+            \\            <p class="hub-section-subtitle">Latest movies, episodes, and seasons added to your libraries.</p>
+            \\        </div>
+            \\    </div>
+            \\    <div class="hub-poster-grid">
+        );
+        for (recently_added) |ra| {
+            const href_prefix = if (ra.kind == .movie) "/details?id=" else "/show?id=";
+            const has_poster = ra.poster_path != null and ra.poster_path.?.len > 0;
+            try recently_added_section_buf.appendSlice(allocator, "        <div class=\"movie-item\">\n            <div class=\"movie-card");
+            if (has_poster) try recently_added_section_buf.appendSlice(allocator, " has-poster");
+            try recently_added_section_buf.appendSlice(allocator, "\" data-name=\"");
+            try utils.escapeHtml(&recently_added_section_buf, allocator, ra.title);
+            try recently_added_section_buf.appendSlice(allocator, "\">\n");
+            if (has_poster) {
+                try recently_added_section_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"/images/posters/w185");
+                try utils.escapeHtml(&recently_added_section_buf, allocator, ra.poster_path.?);
+                try recently_added_section_buf.appendSlice(allocator, "\">\n");
+            }
+            const link_str = try std.fmt.allocPrint(allocator, "                <a href=\"{s}{d}\" class=\"play-link\"></a>\n", .{ href_prefix, ra.id });
+            defer allocator.free(link_str);
+            try recently_added_section_buf.appendSlice(allocator, link_str);
+            try recently_added_section_buf.appendSlice(allocator, "                <div class=\"card-content\">\n                    <div class=\"card-top\">\n                        <div class=\"icon-wrapper\">\n                            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"24\" height=\"24\"><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" rx=\"2.18\" ry=\"2.18\"/><line x1=\"7\" y1=\"2\" x2=\"7\" y2=\"22\"/><line x1=\"17\" y1=\"2\" x2=\"17\" y2=\"22\"/><line x1=\"2\" y1=\"12\" x2=\"22\" y2=\"12\"/></svg>\n                        </div>\n                    </div>\n");
+            if (ra.badge.len > 0) {
+                try recently_added_section_buf.appendSlice(allocator, "                    <div class=\"card-bottom\">\n                        <span class=\"type-badge\">");
+                try utils.escapeHtml(&recently_added_section_buf, allocator, ra.badge);
+                try recently_added_section_buf.appendSlice(allocator, "</span>\n                    </div>\n");
+            }
+            try recently_added_section_buf.appendSlice(allocator, "                </div>\n            </div>\n            <h3 class=\"movie-title\">");
+            try utils.escapeHtml(&recently_added_section_buf, allocator, ra.title);
+            try recently_added_section_buf.appendSlice(allocator, "</h3>\n        </div>\n");
+        }
+        try recently_added_section_buf.appendSlice(allocator,
+            \\    </div>
+            \\</section>
         );
     }
 
     const admin_link_html = if (is_admin)
-        \\<a href="/admin" class="admin-btn">
-        \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
-        \\        <path d="M12 15a3 3 0 100-6 3 3 0 000 6z"/>
-        \\        <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/>
-        \\    </svg>
-        \\    Admin
+        \\<a href="/admin" class="hub-nav-item admin-link">
+        \\    <span class="hub-nav-item-main">
+        \\        <span class="hub-nav-icon admin">
+        \\            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+        \\                <path d="M12 15a3 3 0 100-6 3 3 0 000 6z"/>
+        \\                <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"/>
+        \\            </svg>
+        \\        </span>
+        \\        <span class="hub-nav-item-text">Admin</span>
+        \\    </span>
         \\</a>
     else
         "";
@@ -148,7 +239,9 @@ pub fn generateHtml(
     return template_engine.render(allocator, @embedFile("../templates/catalog.html"), .{
         .INLINE_CSS = global_css,
         .LIBRARY_CARDS = cards_buf.items,
+        .SIDEBAR_LIBRARIES = sidebar_libs_buf.items,
         .RECENTLY_WATCHED_SECTION = recently_watched_section_buf.items,
+        .RECENTLY_ADDED_SECTION = recently_added_section_buf.items,
         .ADMIN_LINK = admin_link_html,
         .APP_VERSION = build_options.version,
     });

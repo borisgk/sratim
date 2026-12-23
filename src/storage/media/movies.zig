@@ -78,6 +78,7 @@ pub fn addOrUpdateMovie(self: *SratimStorage, movie: schema.Movie) !i64 {
 
     var to_store = try movie.clone(self.allocator);
     to_store.id = final_id;
+    if (to_store.added_at == 0) to_store.added_at = self.now();
     try self.movies.put(final_id, to_store);
     return final_id;
 }

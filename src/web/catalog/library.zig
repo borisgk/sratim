@@ -76,9 +76,6 @@ pub fn generateLibraryContentHtml(
     var cards_buf = std.ArrayList(u8).empty;
     defer cards_buf.deinit(allocator);
 
-    var recently_added_section_buf = std.ArrayList(u8).empty;
-    defer recently_added_section_buf.deinit(allocator);
-
     const cat = database.catalog orelse return null;
 
     if (lib.lib_type == .Shows) {
@@ -95,18 +92,6 @@ pub fn generateLibraryContentHtml(
             try cards.appendShowCard(&cards_buf, allocator, s.id, s.title, s.poster_path, s.tmdb_id, is_admin);
         }
     } else {
-        const recent_movies = try cat.getRecentMoviesByLibrary(allocator, lib.id, 20);
-        defer {
-            for (recent_movies) |*m| {
-                var mut = m.*;
-                mut.deinit(allocator);
-            }
-            allocator.free(recent_movies);
-        }
-
-        var recent_cards_buf = std.ArrayList(u8).empty;
-        defer recent_cards_buf.deinit(allocator);
-
         var cast_names_map = metadata_db.getMoviePeopleNamesMap(database, allocator) catch null;
         defer if (cast_names_map) |*map| {
             var it = map.iterator();
@@ -115,37 +100,6 @@ pub fn generateLibraryContentHtml(
             }
             map.deinit();
         };
-
-        for (recent_movies) |m| {
-            var progress_pct: ?f64 = null;
-            for (progress_list) |item| {
-                if (item.movie_id == m.id) {
-                    if (item.duration > 0) {
-                        progress_pct = (item.position / item.duration) * 100.0;
-                    }
-                    break;
-                }
-            }
-
-            const cast_terms = if (cast_names_map) |*map| map.get(m.id) else null;
-            try cards.appendMovieCard(&recent_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, m.poster_path, m.tmdb_id, progress_pct, is_admin, cast_terms);
-        }
-
-        if (recent_movies.len > 0) {
-            try recently_added_section_buf.appendSlice(allocator,
-                \\<div id="recently-added-section" class="media-section">
-                \\    <h2 class="section-title">Recently Added</h2>
-                \\    <div class="horizontal-scroll-row">
-            );
-            try recently_added_section_buf.appendSlice(allocator, recent_cards_buf.items);
-            try recently_added_section_buf.appendSlice(allocator,
-                \\    </div>
-                \\</div>
-                \\<div class="media-section-header">
-                \\    <h2 class="section-title">All Movies</h2>
-                \\</div>
-            );
-        }
 
         const all_movies = try cat.getMoviesByLibrary(allocator, lib.id);
         defer {
@@ -178,7 +132,6 @@ pub fn generateLibraryContentHtml(
     return try template_engine.render(allocator, @embedFile("../templates/library_view.html"), .{
         .INLINE_CSS = global_css,
         .LIBRARY_NAME = safe_lib_name,
-        .RECENTLY_ADDED_SECTION = recently_added_section_buf.items,
         .MOVIE_CARDS = cards_buf.items,
         .RESCAN_BTN = rescan_btn_html,
         .RENAME_BTN = rename_btn_html,

@@ -150,6 +150,7 @@ pub const SratimStorage = struct {
     pub const countEpisodes = media_mod.countEpisodes;
     pub const totalEpisodeStorage = media_mod.totalEpisodeStorage;
     pub const cacheEpisodeMediaInfo = media_mod.cacheEpisodeMediaInfo;
+    pub const getRecentlyAdded = media_mod.getRecentlyAdded;
 
     // Person & Credit operations
     pub const addOrUpdatePerson = credits_mod.addOrUpdatePerson;

@@ -85,6 +85,7 @@ pub const Movie = struct {
     credits_fetched: bool = false,
     duration_sec: f64 = 0.0,
     audio_tracks_json: ?[]const u8 = null,
+    added_at: i64 = 0,
 
     pub fn clone(self: Movie, allocator: std.mem.Allocator) !Movie {
         const file_path = try allocator.dupe(u8, self.file_path);
@@ -118,6 +119,7 @@ pub const Movie = struct {
             .credits_fetched = self.credits_fetched,
             .duration_sec = self.duration_sec,
             .audio_tracks_json = audio_tracks_json,
+            .added_at = self.added_at,
         };
     }
 
@@ -192,6 +194,7 @@ pub const Episode = struct {
     file_size: i64 = 0,
     duration_sec: f64 = 0.0,
     audio_tracks_json: ?[]const u8 = null,
+    added_at: i64 = 0,
 
     pub fn clone(self: Episode, allocator: std.mem.Allocator) !Episode {
         const file_path = try allocator.dupe(u8, self.file_path);
@@ -217,6 +220,7 @@ pub const Episode = struct {
             .file_size = self.file_size,
             .duration_sec = self.duration_sec,
             .audio_tracks_json = audio_tracks_json,
+            .added_at = self.added_at,
         };
     }
 

@@ -287,6 +287,7 @@ pub fn addOrUpdateEpisode(self: *SratimStorage, episode: schema.Episode) !i64 {
 
     var to_store = try episode.clone(self.allocator);
     to_store.id = final_id;
+    if (to_store.added_at == 0) to_store.added_at = self.now();
     try self.episodes.put(final_id, to_store);
     return final_id;
 }

@@ -15,28 +15,50 @@
 /* ==========================================================================
    1. GLOBAL FONTS & BASE
    ========================================================================== */
+/* Rubik (SIL OFL 1.1) — Unified Latin, Latin-Ext, Hebrew & Cyrillic */
 @font-face {
-  font-family: 'Inter';
-  font-style: normal;
-  font-weight: 300 600;
-  font-display: swap;
-  src: url('/fonts/inter.woff2') format('woff2');
-}
-
-@font-face {
-  font-family: 'Outfit';
+  font-family: 'Rubik';
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
-  src: url('/fonts/outfit.woff2') format('woff2');
+  src: url('/fonts/rubik-cyrillic-ext.woff2') format('woff2');
+  unicode-range: U+0460-052F, U+1C80-1C8A, U+20B4, U+2DE0-2DFF, U+A640-A69F, U+FE2E-FE2F;
 }
 
 @font-face {
-  font-family: 'Heebo';
+  font-family: 'Rubik';
   font-style: normal;
   font-weight: 300 800;
   font-display: swap;
-  src: url('/fonts/heebo-hebrew.woff2') format('woff2');
+  src: url('/fonts/rubik-cyrillic.woff2') format('woff2');
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url('/fonts/rubik-hebrew.woff2') format('woff2');
+  unicode-range: U+0307-0308, U+0590-05FF, U+200C-2010, U+20AA, U+25CC, U+FB1D-FB4F;
+}
+
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url('/fonts/rubik-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: 'Rubik';
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url('/fonts/rubik-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 * {
     box-sizing: border-box;
@@ -47,7 +69,7 @@
 body {
     background-color: #030308;
     color: #f3f4f6;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     min-height: 100vh;
     padding: 60px 20px;
     display: flex;
@@ -83,7 +105,7 @@ header {
 }
 
 h1 {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 3.5rem;
     font-weight: 800;
     background: linear-gradient(135deg, #c084fc 0%, #6366f1 50%, #38bdf8 100%);
@@ -204,7 +226,7 @@ p.subtitle {
 }
 
 .section-heading {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.5rem;
     font-weight: 600;
     color: #e5e7eb;
@@ -377,7 +399,7 @@ p.subtitle {
 }
 
 .card-title {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.25rem;
     font-weight: 600;
     color: #f3f4f6;
@@ -400,7 +422,7 @@ p.subtitle {
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 12px;
     color: #f3f4f6;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.95rem;
 }
 
@@ -545,7 +567,7 @@ p.subtitle {
 }
 
 .stat-value {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.8rem;
     font-weight: 700;
     color: #ffffff;
@@ -559,7 +581,7 @@ p.subtitle {
     font-size: 0.95rem;
     font-weight: 400;
     color: #a78bfa;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
 }
 
 .stat-label {
@@ -809,7 +831,7 @@ p.subtitle {
 }
 
 .library-title {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.35rem;
     font-weight: 600;
     color: #ffffff;
@@ -828,7 +850,7 @@ p.subtitle {
 }
 
 .movie-title {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.25rem;
     font-weight: 600;
     line-height: 1.4;
@@ -916,7 +938,7 @@ p.subtitle {
 }
 
 .empty-state h3 {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.5rem;
     color: #ffffff;
     margin-bottom: 12px;
@@ -954,7 +976,7 @@ p.subtitle {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 30px;
     color: #f3f4f6;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.05rem;
     transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     backdrop-filter: blur(10px);
@@ -1002,7 +1024,7 @@ p.subtitle {
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     color: #f3f4f6;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1rem;
     transition: all 0.3s ease;
 }
@@ -1027,7 +1049,7 @@ p.subtitle {
     border: none;
     border-radius: 14px;
     color: #ffffff;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1rem;
     font-weight: 600;
     cursor: pointer;
@@ -1117,7 +1139,7 @@ p.subtitle {
 }
 
 .modal-title {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.75rem;
     font-weight: 700;
     background: linear-gradient(135deg, #c084fc 0%, #38bdf8 100%);
@@ -1175,7 +1197,7 @@ p.subtitle {
 }
 
 .brand h1 {
-    font-family: 'Outfit', 'Heebo', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 2.5rem;
     font-weight: 800;
     background: linear-gradient(135deg, #c084fc 0%, #6366f1 50%, #38bdf8 100%);
@@ -1213,7 +1235,7 @@ p.subtitle {
     border: none;
     color: #e5e7eb;
     text-align: left;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.95rem;
     cursor: pointer;
     border-radius: 10px;
@@ -1307,7 +1329,7 @@ p.subtitle {
     color: #d1d5db;
     padding: 10px 14px;
     text-align: left;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.85rem;
     font-weight: 500;
     cursor: pointer;
@@ -1380,7 +1402,7 @@ p.subtitle {
 
 #movie-grid .movie-item .movie-title,
 .movie-grid .movie-item .movie-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.92rem;
     font-weight: 450;
     /* Clean medium-regular font weight (not bold) */
@@ -1419,7 +1441,7 @@ p.subtitle {
 }
 
 .section-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.4rem;
     font-weight: 700;
     color: #f3f4f6;
@@ -1488,7 +1510,7 @@ p.subtitle {
 }
 
 .horizontal-scroll-row .movie-item .movie-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.92rem;
     font-weight: 450;
     line-height: 1.35;
@@ -1551,7 +1573,7 @@ p.subtitle {
     border-radius: 30px;
     padding: 8px 22px;
     color: #9ca3af;
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.95rem;
     font-weight: 500;
     cursor: pointer;
@@ -1581,7 +1603,7 @@ p.subtitle {
 }
 
 .season-heading {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.6rem;
     font-weight: 600;
     color: #f3f4f6;
@@ -1702,7 +1724,7 @@ p.subtitle {
 }
 
 .episode-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.15rem;
     font-weight: 500;
     color: #e5e7eb;
@@ -1715,7 +1737,7 @@ p.subtitle {
 }
 
 .episode-overview {
-    font-family: 'Inter', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.9rem;
     line-height: 1.5;
     color: #9ca3af;
@@ -2217,7 +2239,7 @@ p.subtitle {
 }
 
 .details-section-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 1.35rem;
     font-weight: 600;
     color: #f3f4f6;
@@ -2318,7 +2340,7 @@ p.subtitle {
 }
 
 .cast-name {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.9rem;
     font-weight: 600;
     color: #f3f4f6;
@@ -2421,7 +2443,7 @@ p.subtitle {
 }
 
 .person-title {
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 2.2rem;
     font-weight: 700;
     color: #fff;
@@ -2597,7 +2619,7 @@ p.subtitle {
     border: none;
     padding: 4px 0;
     color: #38bdf8;
-    font-family: 'Outfit', sans-serif;
+    font-family: 'Rubik', sans-serif;
     font-size: 0.88rem;
     font-weight: 600;
     cursor: pointer;
@@ -2753,6 +2775,456 @@ p.subtitle {
     .tmdb-disclaimer {
         font-size: 0.78rem;
         max-width: 90%;
+    }
+}
+
+/* ==========================================================================
+   11. SIDEBAR MEDIA HUB LAYOUT (HOME)
+   ========================================================================== */
+body.hub-layout {
+    padding: 0;
+    display: block;
+    align-items: unset;
+    background-color: #030308;
+}
+
+.hub-shell {
+    min-height: 100vh;
+    display: flex;
+    background-color: #030308;
+    width: 100%;
+}
+
+.hub-sidebar {
+    width: 264px;
+    flex-shrink: 0;
+    min-height: 100vh;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    background: rgba(13, 13, 21, 0.78);
+    border-right: 1px solid rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 20px;
+    overflow-y: auto;
+    z-index: 40;
+}
+
+.hub-sidebar-top {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+}
+
+.hub-brand-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 4px 8px 0;
+}
+
+.hub-brand {
+    font-family: 'Rubik', sans-serif;
+    font-size: 2rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    background: linear-gradient(135deg, #c084fc 0%, #6366f1 50%, #38bdf8 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    text-decoration: none;
+    line-height: 1.1;
+}
+
+.hub-version {
+    font-family: 'Rubik', monospace;
+    font-size: 0.75rem;
+    color: #9ca3af;
+}
+
+.hub-search-wrap {
+    position: relative;
+}
+
+.hub-search-icon {
+    position: absolute;
+    left: 13px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #9ca3af;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+}
+
+.hub-search-input {
+    width: 100%;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #ffffff;
+    font-family: 'Rubik', sans-serif;
+    font-size: 0.875rem;
+    padding: 10px 14px 10px 38px;
+    transition: all 0.2s ease;
+}
+
+.hub-search-input::placeholder {
+    color: #9ca3af;
+}
+
+.hub-search-input:hover {
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.hub-search-input:focus {
+    outline: none;
+    background: rgba(255, 255, 255, 0.07);
+    border-color: rgba(99, 102, 241, 0.6);
+    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
+}
+
+.hub-nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.hub-nav-label {
+    padding: 0 12px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: #9ca3af;
+}
+
+.hub-nav-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.hub-nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid transparent;
+    color: #d1d5db;
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 500;
+    transition: all 0.2s ease;
+    background: transparent;
+    cursor: pointer;
+    width: 100%;
+    text-align: left;
+    font-family: 'Rubik', sans-serif;
+}
+
+.hub-nav-item-main {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+}
+
+.hub-nav-item-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.hub-nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: #ffffff;
+}
+
+.hub-nav-item.active {
+    background: rgba(167, 139, 250, 0.14);
+    border-color: rgba(167, 139, 250, 0.28);
+    color: #ffffff;
+}
+
+.hub-nav-item.active .hub-nav-icon {
+    color: #c084fc;
+}
+
+.hub-nav-item.admin-link:hover {
+    background: rgba(168, 85, 247, 0.14);
+    color: #e9d5ff;
+}
+
+.hub-nav-item.logout-link:hover {
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+}
+
+.hub-nav-icon {
+    width: 19px;
+    height: 19px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.hub-nav-icon.movies { color: #818cf8; }
+.hub-nav-icon.shows { color: #c084fc; }
+.hub-nav-icon.other { color: #fbbf24; }
+.hub-nav-icon.admin { color: #c084fc; }
+
+.hub-nav-badge {
+    font-size: 0.7rem;
+    color: #9ca3af;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+}
+
+.hub-add-lib-btn {
+    margin-top: 6px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px dashed rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.015);
+    color: #d1d5db;
+    font-family: 'Rubik', sans-serif;
+    font-size: 0.88rem;
+    font-weight: 500;
+    cursor: pointer;
+    width: 100%;
+    transition: all 0.2s ease;
+}
+
+.hub-add-lib-btn:hover {
+    border-color: rgba(167, 139, 250, 0.55);
+    background: rgba(167, 139, 250, 0.08);
+    color: #ffffff;
+}
+
+.hub-add-lib-btn svg {
+    color: #a78bfa;
+    flex-shrink: 0;
+}
+
+.hub-sidebar-bottom {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 16px;
+    margin-top: 20px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.hub-main-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 36px 44px 28px;
+}
+
+.hub-main {
+    display: flex;
+    flex-direction: column;
+    gap: 42px;
+    width: 100%;
+    max-width: 1320px;
+}
+
+.hub-section {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.hub-section-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.hub-section-title {
+    font-family: 'Rubik', sans-serif;
+    font-size: 1.6rem;
+    font-weight: 700;
+    color: #ffffff;
+    background: none;
+    -webkit-text-fill-color: #ffffff;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    margin: 0;
+}
+
+.hub-section-subtitle {
+    font-size: 0.92rem;
+    color: #9ca3af;
+    margin-top: 4px;
+}
+
+.hub-poster-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 24px;
+    width: 100%;
+}
+
+.hub-poster-grid .movie-card {
+    min-height: unset;
+    aspect-ratio: 2 / 3;
+    padding: 14px;
+    border-radius: 18px;
+}
+
+.hub-poster-grid .movie-card.has-poster .icon-wrapper {
+    display: none;
+}
+
+.hub-poster-grid .movie-item .movie-title {
+    font-family: 'Rubik', sans-serif;
+    font-size: 0.94rem;
+    font-weight: 500;
+    color: #f3f4f6;
+    margin-top: 10px;
+    margin-bottom: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.hub-poster-grid .movie-card .type-badge {
+    font-size: 0.68rem;
+    padding: 3px 8px;
+    background: rgba(3, 3, 8, 0.8);
+    backdrop-filter: blur(8px);
+    color: #38bdf8;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.hub-library-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 22px;
+    width: 100%;
+}
+
+.hub-library-grid .library-card {
+    min-height: 165px;
+    padding: 22px;
+    border-radius: 20px;
+}
+
+.hub-footer {
+    margin-top: 48px;
+    padding-top: 22px;
+    border-top: 1px solid rgba(255, 255, 255, 0.05);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.hub-footer .tmdb-attribution {
+    justify-content: flex-start;
+    text-align: left;
+}
+
+.hub-mobile-bar {
+    display: none;
+}
+
+.hub-sidebar-backdrop {
+    display: none;
+}
+
+@media (max-width: 1280px) {
+    .hub-poster-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 1024px) {
+    .hub-main-wrap {
+        padding: 28px 28px 24px;
+    }
+    .hub-poster-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 18px;
+    }
+}
+
+@media (max-width: 900px) {
+    .hub-shell {
+        flex-direction: column;
+    }
+    .hub-mobile-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 20px;
+        background: rgba(13, 13, 21, 0.9);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        backdrop-filter: blur(16px);
+        position: sticky;
+        top: 0;
+        z-index: 35;
+    }
+    .hub-menu-btn {
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        color: #f3f4f6;
+        width: 40px;
+        height: 40px;
+        border-radius: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+    }
+    .hub-sidebar {
+        position: fixed;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        transform: translateX(-100%);
+        transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        box-shadow: 20px 0 50px rgba(0, 0, 0, 0.7);
+    }
+    .hub-sidebar.open {
+        transform: translateX(0);
+    }
+    .hub-sidebar-backdrop.open {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(3, 3, 8, 0.65);
+        backdrop-filter: blur(4px);
+        z-index: 38;
+    }
+    .hub-main-wrap {
+        padding: 24px 20px;
+    }
+}
+
+@media (max-width: 600px) {
+    .hub-poster-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
     }
 }
 

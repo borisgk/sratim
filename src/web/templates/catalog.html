@@ -6,57 +6,125 @@
     <title>סרטים</title>
     <style>__INLINE_CSS__</style>
 </head>
-<body>
-    <div class="container">
-        <div class="top-actions">
-            <span style="color: #6b7280; font-family: monospace; font-size: 0.9rem; align-self: center; margin-right: auto;">__APP_VERSION__</span>
-            __ADMIN_LINK__
-            <a href="/logout" class="logout-btn">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
-                    <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round"/>
+<body class="hub-layout">
+    <div class="hub-shell">
+        <!-- Mobile Top Bar -->
+        <div class="hub-mobile-bar">
+            <a href="/" dir="rtl" class="hub-brand">סרטים</a>
+            <button type="button" class="hub-menu-btn" id="hub-menu-btn" aria-label="Open menu">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+                    <line x1="3" y1="6" x2="21" y2="6"></line>
+                    <line x1="3" y1="12" x2="21" y2="12"></line>
+                    <line x1="3" y1="18" x2="21" y2="18"></line>
                 </svg>
-                Logout
-            </a>
+            </button>
         </div>
-        <header>
-            <h1>סרטים</h1>
-            <p class="subtitle">Select a media library to start streaming</p>
-        </header>
+        <div class="hub-sidebar-backdrop" id="hub-sidebar-backdrop"></div>
 
-        <div class="grid">
-            __LIBRARY_CARDS__
-        </div>
+        <!-- Persistent Slim Left Sidebar -->
+        <aside class="hub-sidebar" id="hub-sidebar">
+            <div class="hub-sidebar-top">
+                <div class="hub-brand-row">
+                    <a href="/" dir="rtl" class="hub-brand">סרטים</a>
+                    <span class="hub-version">__APP_VERSION__</span>
+                </div>
 
-        __RECENTLY_WATCHED_SECTION__
+                <div class="hub-search-wrap">
+                    <span class="hub-search-icon">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                        </svg>
+                    </span>
+                    <input type="search" id="hub-search" class="hub-search-input" aria-label="Filter home" placeholder="Filter libraries &amp; recent..." autocomplete="off">
+                </div>
 
-        <footer class="site-footer">
-            <div class="tmdb-attribution">
-                <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer" class="tmdb-logo-link" title="The Movie Database (TMDB)">
-                    <svg class="tmdb-logo" viewBox="0 0 273.42 35.52" xmlns="http://www.w3.org/2000/svg" aria-label="TMDB Logo">
-                        <defs>
-                            <linearGradient id="tmdb-attr-grad" y1="17.76" x2="273.42" y2="17.76" gradientUnits="userSpaceOnUse">
-                                <stop offset="0" stop-color="#90cea1"/>
-                                <stop offset="0.56" stop-color="#3cbec9"/>
-                                <stop offset="1" stop-color="#00b3e5"/>
-                            </linearGradient>
-                        </defs>
-                        <path fill="url(#tmdb-attr-grad)" d="M191.85,35.37h63.9A17.67,17.67,0,0,0,273.42,17.7h0A17.67,17.67,0,0,0,255.75,0h-63.9A17.67,17.67,0,0,0,174.18,17.7h0A17.67,17.67,0,0,0,191.85,35.37ZM10.1,35.42h7.8V6.92H28V0H0v6.9H10.1Zm28.1,0H46V8.25h.1L55.05,35.4h6L70.3,8.25h.1V35.4h7.8V0H66.45l-8.2,23.1h-.1L50,0H38.2ZM89.14.12h11.7a33.56,33.56,0,0,1,8.08,1,18.52,18.52,0,0,1,6.67,3.08,15.09,15.09,0,0,1,4.53,5.52,18.5,18.5,0,0,1,1.67,8.25,16.91,16.91,0,0,1-1.62,7.58,16.3,16.3,0,0,1-4.38,5.5,19.24,19.24,0,0,1-6.35,3.37,24.53,24.53,0,0,1-7.55,1.15H89.14Zm7.8,28.2h4a21.66,21.66,0,0,0,5-.55A10.58,10.58,0,0,0,110,26a8.73,8.73,0,0,0,2.68-3.35,11.9,11.9,0,0,0,1-5.08,9.87,9.87,0,0,0-1-4.52,9.17,9.17,0,0,0-2.63-3.18A11.61,11.61,0,0,0,106.22,8a17.06,17.06,0,0,0-4.68-.63h-4.6ZM133.09.12h13.2a32.87,32.87,0,0,1,4.63.33,12.66,12.66,0,0,1,4.17,1.3,7.94,7.94,0,0,1,3,2.72,8.34,8.34,0,0,1,1.15,4.65,7.48,7.48,0,0,1-1.67,5,9.13,9.13,0,0,1-4.43,2.82V17a10.28,10.28,0,0,1,3.18,1,8.51,8.51,0,0,1,2.45,1.85,7.79,7.79,0,0,1,1.57,2.62,9.16,9.16,0,0,1,.55,3.2,8.52,8.52,0,0,1-1.2,4.68,9.32,9.32,0,0,1-3.1,3A13.38,13.38,0,0,1,152.32,35a22.5,22.5,0,0,1-4.73.5h-14.5Zm7.8,14.15h5.65a7.65,7.65,0,0,0,1.78-.2,4.78,4.78,0,0,0,1.57-.65,3.43,3.43,0,0,0,1.13-1.2,3.63,3.63,0,0,0,.42-1.8A3.3,3.3,0,0,0,151,8.6a3.42,3.42,0,0,0-1.23-1.13A6.07,6.07,0,0,0,148,6.9a9.9,9.9,0,0,0-1.85-.18h-5.3Zm0,14.65h7a8.27,8.27,0,0,0,1.83-.2,4.67,4.67,0,0,0,1.67-.7,3.93,3.93,0,0,0,1.23-1.3,3.8,3.8,0,0,0,.47-1.95,3.16,3.16,0,0,0-.62-2,4,4,0,0,0-1.58-1.18,8.23,8.23,0,0,0-2-.55,15.12,15.12,0,0,0-2.05-.15h-5.9Z"/>
-                    </svg>
-                </a>
-                <p class="tmdb-disclaimer">
-                    This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
-                </p>
+                <nav aria-label="Primary" class="hub-nav-list">
+                    <a href="/" class="hub-nav-item active">
+                        <span class="hub-nav-item-main">
+                            <span class="hub-nav-icon">
+                                <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18">
+                                    <path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>
+                                </svg>
+                            </span>
+                            <span class="hub-nav-item-text">Home</span>
+                        </span>
+                    </a>
+                </nav>
+
+                <div class="hub-nav-group">
+                    <div class="hub-nav-label">Libraries</div>
+                    <nav aria-label="Media Libraries" class="hub-nav-list">
+                        __SIDEBAR_LIBRARIES__
+                    </nav>
+                    <button type="button" class="hub-add-lib-btn" id="add-lib-fab">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                            <circle cx="12" cy="12" r="10"></circle>
+                            <line x1="12" y1="8" x2="12" y2="16"></line>
+                            <line x1="8" y1="12" x2="16" y2="12"></line>
+                        </svg>
+                        <span>Add Library</span>
+                    </button>
+                </div>
             </div>
-        </footer>
-    </div>
 
-    <!-- FAB -->
-    <button class="fab" id="add-lib-fab" aria-label="Add Library">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" width="24" height="24">
-            <line x1="12" y1="5" x2="12" y2="19"></line>
-            <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-    </button>
+            <div class="hub-sidebar-bottom">
+                __ADMIN_LINK__
+                <a href="/logout" class="hub-nav-item logout-link">
+                    <span class="hub-nav-item-main">
+                        <span class="hub-nav-icon">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+                                <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                        </span>
+                        <span class="hub-nav-item-text">Logout</span>
+                    </span>
+                </a>
+            </div>
+        </aside>
+
+        <!-- Wide Editorial Main Canvas -->
+        <div class="hub-main-wrap">
+            <main class="hub-main">
+                __RECENTLY_WATCHED_SECTION__
+
+                __RECENTLY_ADDED_SECTION__
+
+                <section class="hub-section" id="libraries-section">
+                    <div class="hub-section-header">
+                        <div>
+                            <h2 class="hub-section-title">Libraries</h2>
+                            <p class="hub-section-subtitle">Select a media library to browse and start streaming.</p>
+                        </div>
+                    </div>
+                    <div class="hub-library-grid">
+                        __LIBRARY_CARDS__
+                    </div>
+                </section>
+            </main>
+
+            <footer class="hub-footer">
+                <div class="tmdb-attribution">
+                    <a href="https://www.themoviedb.org/" target="_blank" rel="noopener noreferrer" class="tmdb-logo-link" title="The Movie Database (TMDB)">
+                        <svg class="tmdb-logo" viewBox="0 0 273.42 35.52" xmlns="http://www.w3.org/2000/svg" aria-label="TMDB Logo">
+                            <defs>
+                                <linearGradient id="tmdb-attr-grad" y1="17.76" x2="273.42" y2="17.76" gradientUnits="userSpaceOnUse">
+                                    <stop offset="0" stop-color="#90cea1"/>
+                                    <stop offset="0.56" stop-color="#3cbec9"/>
+                                    <stop offset="1" stop-color="#00b3e5"/>
+                                </linearGradient>
+                            </defs>
+                            <path fill="url(#tmdb-attr-grad)" d="M191.85,35.37h63.9A17.67,17.67,0,0,0,273.42,17.7h0A17.67,17.67,0,0,0,255.75,0h-63.9A17.67,17.67,0,0,0,174.18,17.7h0A17.67,17.67,0,0,0,191.85,35.37ZM10.1,35.42h7.8V6.92H28V0H0v6.9H10.1Zm28.1,0H46V8.25h.1L55.05,35.4h6L70.3,8.25h.1V35.4h7.8V0H66.45l-8.2,23.1h-.1L50,0H38.2ZM89.14.12h11.7a33.56,33.56,0,0,1,8.08,1,18.52,18.52,0,0,1,6.67,3.08,15.09,15.09,0,0,1,4.53,5.52,18.5,18.5,0,0,1,1.67,8.25,16.91,16.91,0,0,1-1.62,7.58,16.3,16.3,0,0,1-4.38,5.5,19.24,19.24,0,0,1-6.35,3.37,24.53,24.53,0,0,1-7.55,1.15H89.14Zm7.8,28.2h4a21.66,21.66,0,0,0,5-.55A10.58,10.58,0,0,0,110,26a8.73,8.73,0,0,0,2.68-3.35,11.9,11.9,0,0,0,1-5.08,9.87,9.87,0,0,0-1-4.52,9.17,9.17,0,0,0-2.63-3.18A11.61,11.61,0,0,0,106.22,8a17.06,17.06,0,0,0-4.68-.63h-4.6ZM133.09.12h13.2a32.87,32.87,0,0,1,4.63.33,12.66,12.66,0,0,1,4.17,1.3,7.94,7.94,0,0,1,3,2.72,8.34,8.34,0,0,1,1.15,4.65,7.48,7.48,0,0,1-1.67,5,9.13,9.13,0,0,1-4.43,2.82V17a10.28,10.28,0,0,1,3.18,1,8.51,8.51,0,0,1,2.45,1.85,7.79,7.79,0,0,1,1.57,2.62,9.16,9.16,0,0,1,.55,3.2,8.52,8.52,0,0,1-1.2,4.68,9.32,9.32,0,0,1-3.1,3A13.38,13.38,0,0,1,152.32,35a22.5,22.5,0,0,1-4.73.5h-14.5Zm7.8,14.15h5.65a7.65,7.65,0,0,0,1.78-.2,4.78,4.78,0,0,0,1.57-.65,3.43,3.43,0,0,0,1.13-1.2,3.63,3.63,0,0,0,.42-1.8A3.3,3.3,0,0,0,151,8.6a3.42,3.42,0,0,0-1.23-1.13A6.07,6.07,0,0,0,148,6.9a9.9,9.9,0,0,0-1.85-.18h-5.3Zm0,14.65h7a8.27,8.27,0,0,0,1.83-.2,4.67,4.67,0,0,0,1.67-.7,3.93,3.93,0,0,0,1.23-1.3,3.8,3.8,0,0,0,.47-1.95,3.16,3.16,0,0,0-.62-2,4,4,0,0,0-1.58-1.18,8.23,8.23,0,0,0-2-.55,15.12,15.12,0,0,0-2.05-.15h-5.9Z"/>
+                        </svg>
+                    </a>
+                    <p class="tmdb-disclaimer">
+                        This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+                    </p>
+                </div>
+                <span class="hub-version">Sratim • __APP_VERSION__</span>
+            </footer>
+        </div>
+    </div>
 
     <!-- Modal Dialog -->
     <div class="modal-overlay" id="modal-overlay">
@@ -123,6 +191,37 @@
         const fab = document.getElementById('add-lib-fab');
         const overlay = document.getElementById('modal-overlay');
         const closeBtn = document.getElementById('modal-close');
+        const hubSidebar = document.getElementById('hub-sidebar');
+        const hubMenuBtn = document.getElementById('hub-menu-btn');
+        const hubBackdrop = document.getElementById('hub-sidebar-backdrop');
+        const hubSearch = document.getElementById('hub-search');
+
+        function closeMobileSidebar() {
+            if (hubSidebar) hubSidebar.classList.remove('open');
+            if (hubBackdrop) hubBackdrop.classList.remove('open');
+        }
+        if (hubMenuBtn) {
+            hubMenuBtn.addEventListener('click', () => {
+                hubSidebar.classList.toggle('open');
+                hubBackdrop.classList.toggle('open');
+            });
+        }
+        if (hubBackdrop) hubBackdrop.addEventListener('click', closeMobileSidebar);
+
+        if (hubSearch) {
+            hubSearch.addEventListener('input', (e) => {
+                const q = e.target.value.trim().toLowerCase();
+                document.querySelectorAll('#recently-watched-section .movie-item, #recently-added-section .movie-item').forEach(el => {
+                    const card = el.querySelector('.movie-card');
+                    const name = ((card && card.dataset.name) || el.textContent || '').toLowerCase();
+                    el.style.display = (!q || name.includes(q)) ? '' : 'none';
+                });
+                document.querySelectorAll('#libraries-section .library-card').forEach(el => {
+                    const name = (el.dataset.name || el.textContent || '').toLowerCase();
+                    el.style.display = (!q || name.includes(q)) ? '' : 'none';
+                });
+            });
+        }
 
         // File Browser elements
         const browseFsBtn = document.getElementById('browse-fs-btn');
