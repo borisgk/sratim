@@ -1,7 +1,9 @@
 const std = @import("std");
+const main = @import("../main.zig");
 const tmdb = @import("tmdb.zig");
 const metadata_mod = @import("../db/metadata.zig");
 const db_mod = @import("../db/db.zig");
+const thumbnailer = @import("native/thumbnailer.zig");
 
 pub fn startFetcherThread(
     allocator: std.mem.Allocator,
@@ -12,31 +14,35 @@ pub fn startFetcherThread(
     shutdown_flag: *std.atomic.Value(bool),
 ) !?std.Thread {
     if (token == null or token.?.len == 0) {
-        std.debug.print("TMDB background fetcher disabled (no token configured)\n", .{});
-        return null;
+        std.debug.print("TMDB metadata fetcher disabled (no token configured); local thumbnail extractor remains active.\n", .{});
     }
 
     // Spawn the thread (caller owns joining on shutdown)
-    return try std.Thread.spawn(.{}, fetcherLoop, .{ allocator, io, database, token.?, proxy_url, shutdown_flag });
+    return try std.Thread.spawn(.{}, fetcherLoop, .{ allocator, io, database, token, proxy_url, shutdown_flag });
 }
 
 fn fetcherLoop(
     allocator: std.mem.Allocator,
     io: std.Io,
     database: *db_mod.Database,
-    token: []const u8,
+    token_opt: ?[]const u8,
     proxy_url: ?[]const u8,
     shutdown_flag: *std.atomic.Value(bool),
 ) void {
-    std.debug.print("TMDB background fetcher started.\n", .{});
+    std.debug.print("Background metadata & thumbnail worker started.\n", .{});
 
     while (!shutdown_flag.load(.acquire)) {
-        if (!shutdown_flag.load(.acquire)) fetchMissingMovies(allocator, io, database, token, proxy_url);
-        if (!shutdown_flag.load(.acquire)) fetchMissingShows(allocator, io, database, token, proxy_url);
-        if (!shutdown_flag.load(.acquire)) fetchMissingEpisodes(allocator, io, database, token, proxy_url);
-        if (!shutdown_flag.load(.acquire)) backfillMovieCredits(allocator, io, database, token, proxy_url);
-        if (!shutdown_flag.load(.acquire)) backfillShowCredits(allocator, io, database, token, proxy_url);
-        if (!shutdown_flag.load(.acquire)) refreshPersonDetails(allocator, io, database, token, proxy_url);
+        if (token_opt) |token| {
+            if (token.len > 0) {
+                if (!shutdown_flag.load(.acquire)) fetchMissingMovies(allocator, io, database, token, proxy_url);
+                if (!shutdown_flag.load(.acquire)) fetchMissingShows(allocator, io, database, token, proxy_url);
+                if (!shutdown_flag.load(.acquire)) fetchMissingEpisodes(allocator, io, database, token, proxy_url);
+                if (!shutdown_flag.load(.acquire)) backfillMovieCredits(allocator, io, database, token, proxy_url);
+                if (!shutdown_flag.load(.acquire)) backfillShowCredits(allocator, io, database, token, proxy_url);
+                if (!shutdown_flag.load(.acquire)) refreshPersonDetails(allocator, io, database, token, proxy_url);
+            }
+        }
+        if (!shutdown_flag.load(.acquire)) extractMissingThumbnails(allocator, io, database, shutdown_flag);
 
         // Sleep 30 seconds in 1-second increments so shutdown wakes promptly
         var elapsed: usize = 0;
@@ -439,5 +445,143 @@ fn refreshPersonDetails(allocator: std.mem.Allocator, io: std.Io, database: *db_
         }
 
         io.sleep(std.Io.Duration.fromSeconds(1), .awake) catch {};
+    }
+}
+
+/// Joins a library-relative media path with its library root (absolute paths pass through).
+fn resolveLibraryMediaPathZ(allocator: std.mem.Allocator, cat: anytype, library_id: i64, rel_file_path: []const u8) ![:0]u8 {
+    if (std.fs.path.isAbsolute(rel_file_path)) return try allocator.dupeSentinel(u8, rel_file_path, 0);
+    var lib = (try cat.getLibraryById(allocator, library_id)) orelse return error.LibraryNotFound;
+    defer lib.deinit(allocator);
+    const joined = try std.fs.path.join(allocator, &.{ lib.path, rel_file_path });
+    defer allocator.free(joined);
+    return try allocator.dupeSentinel(u8, joined, 0);
+}
+
+fn isTransientThumbError(err: anyerror) bool {
+    return err == error.FileNotFound or err == error.AccessDenied or err == error.OutOfMemory or
+        err == error.LibraryNotFound or err == error.SystemResources;
+}
+
+/// Throttled background pass that extracts Pure Zig local thumbnails for movies,
+/// `.Other` videos, episodes, and shows that lack TMDb artwork.
+fn extractMissingThumbnails(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    database: *db_mod.Database,
+    shutdown_flag: *std.atomic.Value(bool),
+) void {
+    const cat = database.catalog orelse return;
+    const version = thumbnailer.CURRENT_THUMB_VERSION;
+    const MAX_PER_CYCLE: usize = 6;
+    var processed: usize = 0;
+    var changed = false;
+
+    // 1. Movies & .Other videos missing poster_path
+    if (processed < MAX_PER_CYCLE and !shutdown_flag.load(.acquire)) {
+        if (cat.getMoviesNeedingThumb(allocator, version, MAX_PER_CYCLE - processed)) |movies| {
+            defer {
+                for (movies) |*m| {
+                    var mut = m.*;
+                    mut.deinit(allocator);
+                }
+                allocator.free(movies);
+            }
+            for (movies) |m| {
+                if (shutdown_flag.load(.acquire)) break;
+                const path_z = resolveLibraryMediaPathZ(allocator, cat, m.library_id, m.file_path) catch |err| {
+                    std.debug.print("Thumbnail extractor cannot resolve movie {d} path: {}\n", .{ m.id, err });
+                    continue;
+                };
+                defer allocator.free(path_z);
+
+                var rel_buf: [64]u8 = undefined;
+                const rel_path = std.fmt.bufPrint(&rel_buf, "cache/thumbs/m_{d}.jpg", .{m.id}) catch continue;
+
+                const ok = if (thumbnailer.extractThumbnailToDir(io, allocator, path_z, .poster_2_3, main.app_dir, rel_path)) |_| true else |err| blk: {
+                    std.debug.print("Thumbnail extractor skipped movie {d} ({s}): {}\n", .{ m.id, m.clean_name, err });
+                    if (isTransientThumbError(err)) continue;
+                    break :blk false;
+                };
+                cat.setMovieThumbState(m.id, ok, version);
+                changed = true;
+                processed += 1;
+                io.sleep(std.Io.Duration.fromMilliseconds(50), .awake) catch break;
+            }
+        } else |_| {}
+    }
+
+    // 2. Episodes missing still_path
+    if (processed < MAX_PER_CYCLE and !shutdown_flag.load(.acquire)) {
+        if (cat.getEpisodesNeedingThumb(allocator, version, MAX_PER_CYCLE - processed)) |episodes| {
+            defer {
+                for (episodes) |*ep| {
+                    var mut = ep.*;
+                    mut.deinit(allocator);
+                }
+                allocator.free(episodes);
+            }
+            for (episodes) |ep| {
+                if (shutdown_flag.load(.acquire)) break;
+                var ep_show = (cat.getShowById(allocator, ep.show_id) catch null) orelse continue;
+                defer ep_show.deinit(allocator);
+                const path_z = resolveLibraryMediaPathZ(allocator, cat, ep_show.library_id, ep.file_path) catch |err| {
+                    std.debug.print("Thumbnail extractor cannot resolve episode {d} path: {}\n", .{ ep.id, err });
+                    continue;
+                };
+                defer allocator.free(path_z);
+
+                var rel_buf: [64]u8 = undefined;
+                const rel_path = std.fmt.bufPrint(&rel_buf, "cache/thumbs/e_{d}.jpg", .{ep.id}) catch continue;
+
+                const ok = if (thumbnailer.extractThumbnailToDir(io, allocator, path_z, .still_16_9, main.app_dir, rel_path)) |_| true else |err| blk: {
+                    std.debug.print("Thumbnail extractor skipped episode {d}: {}\n", .{ ep.id, err });
+                    if (isTransientThumbError(err)) continue;
+                    break :blk false;
+                };
+                cat.setEpisodeThumbState(ep.id, ok, version);
+                changed = true;
+                processed += 1;
+                io.sleep(std.Io.Duration.fromMilliseconds(50), .awake) catch break;
+            }
+        } else |_| {}
+    }
+
+    // 3. Shows missing poster_path (extracted from earliest present episode)
+    if (processed < MAX_PER_CYCLE and !shutdown_flag.load(.acquire)) {
+        if (cat.getShowsNeedingThumb(allocator, version, MAX_PER_CYCLE - processed)) |shows| {
+            defer {
+                for (shows) |*s| {
+                    var mut = s.*;
+                    mut.deinit(allocator);
+                }
+                allocator.free(shows);
+            }
+            for (shows) |s| {
+                if (shutdown_flag.load(.acquire)) break;
+                const path_z = resolveLibraryMediaPathZ(allocator, cat, s.library_id, s.sample_file_path) catch |err| {
+                    std.debug.print("Thumbnail extractor cannot resolve show {d} path: {}\n", .{ s.show_id, err });
+                    continue;
+                };
+                defer allocator.free(path_z);
+
+                var rel_buf: [64]u8 = undefined;
+                const rel_path = std.fmt.bufPrint(&rel_buf, "cache/thumbs/s_{d}.jpg", .{s.show_id}) catch continue;
+
+                const ok = if (thumbnailer.extractThumbnailToDir(io, allocator, path_z, .poster_2_3, main.app_dir, rel_path)) |_| true else |err| blk: {
+                    std.debug.print("Thumbnail extractor skipped show {d}: {}\n", .{ s.show_id, err });
+                    if (isTransientThumbError(err)) continue;
+                    break :blk false;
+                };
+                cat.setShowThumbState(s.show_id, ok, version);
+                changed = true;
+                processed += 1;
+                io.sleep(std.Io.Duration.fromMilliseconds(50), .awake) catch break;
+            }
+        } else |_| {}
+    }
+
+    if (changed) {
+        cat.snapshot() catch {};
     }
 }

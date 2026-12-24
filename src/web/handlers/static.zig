@@ -172,5 +172,35 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
         return true;
     }
 
+    // Route: Locally extracted video thumbnails (.sratim/cache/thumbs/{m|e|s}_{id}.jpg)
+    if (std.mem.startsWith(u8, target, "/thumbs/")) {
+        const query_idx = std.mem.indexOf(u8, target, "?");
+        const clean_target = if (query_idx) |idx| target[0..idx] else target;
+        const thumb_name = clean_target["/thumbs/".len..];
+
+        if (!utils.isValidThumbFilename(thumb_name)) {
+            try request.respond("Invalid path", .{ .status = .bad_request });
+            return true;
+        }
+
+        const file_path = try std.fmt.allocPrint(allocator, "cache/thumbs/{s}", .{thumb_name});
+        defer allocator.free(file_path);
+
+        if (main.app_dir.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(2 * 1024 * 1024))) |file_contents| {
+            defer allocator.free(file_contents);
+            try request.respond(file_contents, .{
+                .status = .ok,
+                .extra_headers = &.{
+                    .{ .name = "content-type", .value = "image/jpeg" },
+                    .{ .name = "Cache-Control", .value = "public, max-age=86400" },
+                },
+            });
+            return true;
+        } else |_| {}
+
+        try request.respond("Not Found", .{ .status = .not_found });
+        return true;
+    }
+
     return false;
 }

@@ -334,6 +334,17 @@ test {
     _ = @import("media/native/audio/dts/header_test.zig");
     _ = @import("media/native/audio/dts/subband_test.zig");
     _ = @import("media/native/audio/dts/synthesis_test.zig");
+    _ = @import("media/native/video/yuv.zig");
+    _ = @import("media/native/video/keyframe_sampler.zig");
+    _ = @import("media/native/video/h264/nal.zig");
+    _ = @import("media/native/video/h264/decoder.zig");
+    _ = @import("media/native/video/hevc/decoder.zig");
+    if (build_options.test_video) {
+        _ = @import("media/native/video/video_test.zig");
+    }
+    _ = @import("media/native/image/scaler.zig");
+    _ = @import("media/native/image/selector.zig");
+    _ = @import("media/native/image/jpeg_encoder.zig");
     _ = @import("storage/storage_test.zig");
     _ = @import("utils/parser.zig");
     _ = @import("db/scanner.zig");

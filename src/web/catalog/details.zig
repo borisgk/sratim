@@ -57,6 +57,24 @@ pub fn generateDetailsHtml(
             try backdrop_style_buf.appendSlice(allocator, "');");
         }
     }
+    if (poster_style_buf.items.len == 0) {
+        if (database.catalog) |cat| {
+            if (cat.getMovieById(allocator, movie_id) catch null) |mov| {
+                defer {
+                    var mut = mov;
+                    mut.deinit(allocator);
+                }
+                if (mov.has_thumb) {
+                    var tbuf: [40]u8 = undefined;
+                    if (std.fmt.bufPrint(&tbuf, "/thumbs/m_{d}.jpg", .{movie_id})) |turl| {
+                        try poster_style_buf.appendSlice(allocator, "background-image: url('");
+                        try poster_style_buf.appendSlice(allocator, turl);
+                        try poster_style_buf.appendSlice(allocator, "');");
+                    } else |_| {}
+                }
+            }
+        }
+    }
 
     var play_url = std.ArrayList(u8).empty;
     defer play_url.deinit(allocator);

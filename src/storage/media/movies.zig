@@ -27,6 +27,8 @@ pub fn addOrUpdateMovie(self: *SratimStorage, movie: schema.Movie) !i64 {
     if (self.movies.getPtr(final_id)) |existing| {
         if (existing.file_size != movie.file_size) {
             existing.duration_sec = 0.0;
+            existing.has_thumb = false;
+            existing.thumb_version = 0;
             if (existing.audio_tracks_json) |old_atj| {
                 self.allocator.free(old_atj);
                 existing.audio_tracks_json = null;
@@ -364,5 +366,42 @@ pub fn cacheMovieMediaInfo(
         ptr.duration_sec = duration_sec;
         if (ptr.audio_tracks_json) |old| self.allocator.free(old);
         ptr.audio_tracks_json = new_atj;
+    }
+}
+
+pub fn getMoviesNeedingThumb(
+    self: *SratimStorage,
+    allocator: std.mem.Allocator,
+    target_version: u8,
+    limit: usize,
+) ![]schema.Movie {
+    if (limit == 0) return &.{};
+    self.readLock();
+    defer self.readUnlock();
+
+    var list = std.ArrayList(schema.Movie).empty;
+    errdefer {
+        for (list.items) |*m| m.deinit(allocator);
+        list.deinit(allocator);
+    }
+
+    var it = self.movies.iterator();
+    while (it.next()) |e| {
+        const m = e.value_ptr;
+        if (!m.is_present) continue;
+        if (m.poster_path != null and m.poster_path.?.len > 0) continue;
+        if (m.thumb_version >= target_version) continue;
+        try list.append(allocator, try m.clone(allocator));
+        if (list.items.len >= limit) break;
+    }
+    return try list.toOwnedSlice(allocator);
+}
+
+pub fn setMovieThumbState(self: *SratimStorage, id: i64, has_thumb: bool, thumb_version: u8) void {
+    self.writeLock();
+    defer self.writeUnlock();
+    if (self.movies.getPtr(id)) |ptr| {
+        ptr.has_thumb = has_thumb;
+        ptr.thumb_version = thumb_version;
     }
 }

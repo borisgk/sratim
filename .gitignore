@@ -29,4 +29,4 @@ tests/*.mp4
 tests/e2e-report/
 node_modules/
 test-results/
-testvideo/
+testvideo//cache/

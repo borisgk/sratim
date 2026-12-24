@@ -176,7 +176,8 @@ pub fn renderShowPage(
 
         const ep_title_opt = ep.title;
         const ep_overview_opt = ep.overview;
-        const ep_still_path_opt = ep.still_path;
+        var ep_still_buf: [40]u8 = undefined;
+        const ep_still_path_opt = utils.resolveArtworkPath(&ep_still_buf, ep.still_path, ep.has_thumb, 'e', ep.id);
         const basename = std.fs.path.basename(file_path);
 
         var buf: [16]u8 = undefined;
@@ -196,8 +197,8 @@ pub fn renderShowPage(
         }
 
         if (ep_still_path_opt != null and ep_still_path_opt.?.len > 0) {
-            try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" loading=\"lazy\" alt=\"still\" src=\"/images/backdrops/original");
-            try utils.escapeHtml(&seasons_buf, allocator, ep_still_path_opt.?);
+            try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" loading=\"lazy\" alt=\"still\" src=\"");
+            try utils.appendArtworkSrc(&seasons_buf, allocator, "/images/backdrops/original", ep_still_path_opt.?);
             try seasons_buf.appendSlice(allocator, "\">\n");
         }
 

@@ -256,6 +256,8 @@ pub fn addOrUpdateEpisode(self: *SratimStorage, episode: schema.Episode) !i64 {
         const season_or_ep_changed = existing.season != episode.season or existing.episode != episode.episode;
         if (existing.file_size != episode.file_size) {
             existing.duration_sec = 0.0;
+            existing.has_thumb = false;
+            existing.thumb_version = 0;
             if (existing.audio_tracks_json) |old_atj| {
                 self.allocator.free(old_atj);
                 existing.audio_tracks_json = null;
@@ -396,5 +398,109 @@ pub fn cacheEpisodeMediaInfo(
         ptr.duration_sec = duration_sec;
         if (ptr.audio_tracks_json) |old| self.allocator.free(old);
         ptr.audio_tracks_json = try self.allocator.dupe(u8, audio_tracks_json);
+    }
+}
+
+pub const ShowThumbCandidate = struct {
+    show_id: i64,
+    library_id: i64,
+    sample_file_path: []const u8,
+
+    pub fn deinit(self: *ShowThumbCandidate, allocator: std.mem.Allocator) void {
+        allocator.free(self.sample_file_path);
+    }
+};
+
+pub fn getEpisodesNeedingThumb(
+    self: *SratimStorage,
+    allocator: std.mem.Allocator,
+    target_version: u8,
+    limit: usize,
+) ![]schema.Episode {
+    if (limit == 0) return &.{};
+    self.readLock();
+    defer self.readUnlock();
+
+    var list = std.ArrayList(schema.Episode).empty;
+    errdefer {
+        for (list.items) |*ep| ep.deinit(allocator);
+        list.deinit(allocator);
+    }
+
+    var it = self.episodes.iterator();
+    while (it.next()) |e| {
+        const ep = e.value_ptr;
+        if (!ep.is_present) continue;
+        if (ep.still_path != null and ep.still_path.?.len > 0) continue;
+        if (ep.thumb_version >= target_version) continue;
+        try list.append(allocator, try ep.clone(allocator));
+        if (list.items.len >= limit) break;
+    }
+    return try list.toOwnedSlice(allocator);
+}
+
+pub fn setEpisodeThumbState(self: *SratimStorage, id: i64, has_thumb: bool, thumb_version: u8) void {
+    self.writeLock();
+    defer self.writeUnlock();
+    if (self.episodes.getPtr(id)) |ptr| {
+        ptr.has_thumb = has_thumb;
+        ptr.thumb_version = thumb_version;
+    }
+}
+
+pub fn getShowsNeedingThumb(
+    self: *SratimStorage,
+    allocator: std.mem.Allocator,
+    target_version: u8,
+    limit: usize,
+) ![]ShowThumbCandidate {
+    if (limit == 0) return &.{};
+    self.readLock();
+    defer self.readUnlock();
+
+    var list = std.ArrayList(ShowThumbCandidate).empty;
+    errdefer {
+        for (list.items) |*item| item.deinit(allocator);
+        list.deinit(allocator);
+    }
+
+    var sh_it = self.shows.iterator();
+    while (sh_it.next()) |e| {
+        const sh = e.value_ptr;
+        if (!sh.is_present) continue;
+        if (sh.poster_path != null and sh.poster_path.?.len > 0) continue;
+        if (sh.thumb_version >= target_version) continue;
+
+        // Pick the earliest season/episode file for this show
+        var best_ep: ?*const schema.Episode = null;
+        var ep_it = self.episodes.iterator();
+        while (ep_it.next()) |ee| {
+            const ep = ee.value_ptr;
+            if (!ep.is_present or ep.show_id != sh.id) continue;
+            if (best_ep == null or
+                ep.season < best_ep.?.season or
+                (ep.season == best_ep.?.season and ep.episode < best_ep.?.episode))
+            {
+                best_ep = ep;
+            }
+        }
+        if (best_ep) |ep| {
+            try list.append(allocator, .{
+                .show_id = sh.id,
+                .library_id = sh.library_id,
+                .sample_file_path = try allocator.dupe(u8, ep.file_path),
+            });
+            if (list.items.len >= limit) break;
+        }
+    }
+    return try list.toOwnedSlice(allocator);
+}
+
+pub fn setShowThumbState(self: *SratimStorage, id: i64, has_thumb: bool, thumb_version: u8) void {
+    self.writeLock();
+    defer self.writeUnlock();
+    if (self.shows.getPtr(id)) |ptr| {
+        ptr.has_thumb = has_thumb;
+        ptr.thumb_version = thumb_version;
     }
 }

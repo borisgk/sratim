@@ -371,4 +371,29 @@ test "recently-watched limit query param and progress percent" {
     try testing.expectEqual(@as(u8, 0), utils.parseQueryInt(u8, "/api/v1/show?id=10", "probe") orelse 0);
 }
 
+test "isValidThumbFilename and resolveArtworkPath" {
+    const testing = std.testing;
+    try testing.expect(utils.isValidThumbFilename("m_1.jpg"));
+    try testing.expect(utils.isValidThumbFilename("e_42.jpg"));
+    try testing.expect(utils.isValidThumbFilename("s_999999.jpg"));
+
+    try testing.expect(!utils.isValidThumbFilename(""));
+    try testing.expect(!utils.isValidThumbFilename("m_.jpg"));
+    try testing.expect(!utils.isValidThumbFilename("x_1.jpg"));
+    try testing.expect(!utils.isValidThumbFilename("../m_1.jpg"));
+    try testing.expect(!utils.isValidThumbFilename("m_1.png"));
+    try testing.expect(!utils.isValidThumbFilename("m_12a.jpg"));
+    try testing.expect(!utils.isValidThumbFilename("m_1.jpg/foo"));
+
+    var buf: [40]u8 = undefined;
+    // TMDb path always supersedes local thumb
+    try testing.expectEqualStrings("/tmdb.jpg", utils.resolveArtworkPath(&buf, "/tmdb.jpg", true, 'm', 7).?);
+    // Fallback to local thumb when TMDb path is null or empty
+    try testing.expectEqualStrings("/thumbs/m_7.jpg", utils.resolveArtworkPath(&buf, null, true, 'm', 7).?);
+    try testing.expectEqualStrings("/thumbs/e_12.jpg", utils.resolveArtworkPath(&buf, "", true, 'e', 12).?);
+    try testing.expectEqualStrings("/thumbs/s_3.jpg", utils.resolveArtworkPath(&buf, null, true, 's', 3).?);
+    // Null when neither TMDb path nor local thumb exists
+    try testing.expect(utils.resolveArtworkPath(&buf, null, false, 'm', 7) == null);
+}
+
 

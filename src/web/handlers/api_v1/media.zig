@@ -143,6 +143,10 @@ pub fn handleGetMovie(
     try utils.escapeJsonString(&json, allocator, overview);
     try json.appendSlice(allocator, "\",\"poster_path\":\"");
     try utils.escapeJsonString(&json, allocator, poster_path);
+    var m_thumb_buf: [40]u8 = undefined;
+    const m_thumb_url = if (mov.has_thumb) (std.fmt.bufPrint(&m_thumb_buf, "/thumbs/m_{d}.jpg", .{id}) catch "") else "";
+    try json.appendSlice(allocator, "\",\"thumb_url\":\"");
+    try json.appendSlice(allocator, m_thumb_url);
     try json.appendSlice(allocator, "\",\"backdrop_path\":\"");
     try utils.escapeJsonString(&json, allocator, backdrop_path);
     try json.appendSlice(allocator, "\",\"release_date\":\"");
@@ -247,6 +251,10 @@ pub fn handleGetShow(
     try utils.escapeJsonString(&json, allocator, overview);
     try json.appendSlice(allocator, "\",\"poster_path\":\"");
     try utils.escapeJsonString(&json, allocator, poster_path);
+    var s_thumb_buf: [40]u8 = undefined;
+    const s_thumb_url = if (show.has_thumb) (std.fmt.bufPrint(&s_thumb_buf, "/thumbs/s_{d}.jpg", .{show_id}) catch "") else "";
+    try json.appendSlice(allocator, "\",\"thumb_url\":\"");
+    try json.appendSlice(allocator, s_thumb_url);
     try json.appendSlice(allocator, "\",\"backdrop_path\":\"");
     try utils.escapeJsonString(&json, allocator, backdrop_path);
     try json.appendSlice(allocator, "\",\"tmdb_id\":\"");
@@ -320,6 +328,10 @@ pub fn handleGetShow(
         try utils.escapeJsonString(&json, allocator, display_overview);
         try json.appendSlice(allocator, "\",\"still_path\":\"");
         try utils.escapeJsonString(&json, allocator, still_path);
+        var ep_thumb_buf: [40]u8 = undefined;
+        const ep_thumb_url = if (ep.has_thumb) (std.fmt.bufPrint(&ep_thumb_buf, "/thumbs/e_{d}.jpg", .{ep.id}) catch "") else "";
+        try json.appendSlice(allocator, "\",\"thumb_url\":\"");
+        try json.appendSlice(allocator, ep_thumb_url);
         try json.appendSlice(allocator, try std.fmt.bufPrint(
             &num_buf,
             "\",\"file_size\":{d},\"runtime\":{d},\"resume_position\":{d:.1},\"audio_tracks\":",
@@ -444,6 +456,10 @@ pub fn handleGetEpisode(
     try utils.escapeJsonString(&json, allocator, display_overview);
     try json.appendSlice(allocator, "\",\"still_path\":\"");
     try utils.escapeJsonString(&json, allocator, still_path);
+    var ep_thumb_buf: [40]u8 = undefined;
+    const ep_thumb_url = if (ep.has_thumb) (std.fmt.bufPrint(&ep_thumb_buf, "/thumbs/e_{d}.jpg", .{ep.id}) catch "") else "";
+    try json.appendSlice(allocator, "\",\"thumb_url\":\"");
+    try json.appendSlice(allocator, ep_thumb_url);
     try json.appendSlice(allocator, try std.fmt.bufPrint(
         &num_buf,
         "\",\"file_size\":{d},\"runtime\":{d},\"duration_sec\":{d:.2},\"resume_position\":{d:.1},\"audio_tracks\":",
@@ -518,10 +534,12 @@ pub fn handleGetRecentlyWatched(
                     const escaped_backdrop = try utils.escapeJsonAlloc(allocator, backdrop);
                     defer allocator.free(escaped_backdrop);
 
+                    var rw_thumb_buf: [40]u8 = undefined;
+                    const rw_thumb_url = if (mov.has_thumb) (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/m_{d}.jpg", .{item.item_id}) catch "") else "";
                     const entry = try std.fmt.allocPrint(
                         allocator,
-                        "{{\"id\":{d},\"type\":\"movie\",\"title\":\"{s}\",\"poster_path\":\"{s}\",\"backdrop_path\":\"{s}\",\"position\":{d:.1},\"duration\":{d:.1},\"progress_percent\":{d:.1},\"updated_at\":{d}}}",
-                        .{ item.item_id, escaped_title, escaped_poster, escaped_backdrop, item.position, item.duration, progress_pct, item.updated_at },
+                        "{{\"id\":{d},\"type\":\"movie\",\"title\":\"{s}\",\"poster_path\":\"{s}\",\"thumb_url\":\"{s}\",\"backdrop_path\":\"{s}\",\"position\":{d:.1},\"duration\":{d:.1},\"progress_percent\":{d:.1},\"updated_at\":{d}}}",
+                        .{ item.item_id, escaped_title, escaped_poster, rw_thumb_url, escaped_backdrop, item.position, item.duration, progress_pct, item.updated_at },
                     );
                     defer allocator.free(entry);
                     try json_buf.appendSlice(allocator, entry);
@@ -567,10 +585,17 @@ pub fn handleGetRecentlyWatched(
                             const escaped_backdrop = try utils.escapeJsonAlloc(allocator, backdrop);
                             defer allocator.free(escaped_backdrop);
 
+                            var rw_thumb_buf: [40]u8 = undefined;
+                            const rw_thumb_url = if (sh.has_thumb)
+                                (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/s_{d}.jpg", .{ep.show_id}) catch "")
+                            else if (ep.has_thumb)
+                                (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/e_{d}.jpg", .{item.item_id}) catch "")
+                            else
+                                "";
                             const entry = try std.fmt.allocPrint(
                                 allocator,
-                                "{{\"id\":{d},\"type\":\"episode\",\"show_id\":{d},\"show_title\":\"{s}\",\"title\":\"{s}\",\"season\":{d},\"episode\":{d},\"poster_path\":\"{s}\",\"show_poster_path\":\"{s}\",\"backdrop_path\":\"{s}\",\"position\":{d:.1},\"duration\":{d:.1},\"progress_percent\":{d:.1},\"updated_at\":{d}}}",
-                                .{ item.item_id, ep.show_id, escaped_show, escaped_ep, ep.season, ep.episode, escaped_poster, escaped_show_poster, escaped_backdrop, item.position, item.duration, progress_pct, item.updated_at },
+                                "{{\"id\":{d},\"type\":\"episode\",\"show_id\":{d},\"show_title\":\"{s}\",\"title\":\"{s}\",\"season\":{d},\"episode\":{d},\"poster_path\":\"{s}\",\"show_poster_path\":\"{s}\",\"thumb_url\":\"{s}\",\"backdrop_path\":\"{s}\",\"position\":{d:.1},\"duration\":{d:.1},\"progress_percent\":{d:.1},\"updated_at\":{d}}}",
+                                .{ item.item_id, ep.show_id, escaped_show, escaped_ep, ep.season, ep.episode, escaped_poster, escaped_show_poster, rw_thumb_url, escaped_backdrop, item.position, item.duration, progress_pct, item.updated_at },
                             );
                             defer allocator.free(entry);
                             try json_buf.appendSlice(allocator, entry);

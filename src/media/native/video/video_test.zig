@@ -1,0 +1,213 @@
+const std = @import("std");
+const yuv = @import("yuv.zig");
+const sampler = @import("keyframe_sampler.zig");
+const h264 = @import("h264/decoder.zig");
+const hevc = @import("hevc/decoder.zig");
+const thumbnailer = @import("../thumbnailer.zig");
+
+const Metrics = struct {
+    psnr_y: f64,
+    corr_y: f64,
+    psnr_u: f64,
+    psnr_v: f64,
+};
+
+fn computePlaneMetrics(decoded: []const u16, ref_u8: []const u8, bit_depth: u8) struct { psnr: f64, corr: f64 } {
+    const n = @min(decoded.len, ref_u8.len);
+    var mse_sum: f64 = 0.0;
+    var sum_a: f64 = 0.0;
+    var sum_b: f64 = 0.0;
+    const shift: u4 = if (bit_depth > 8) @intCast(bit_depth - 8) else 0;
+
+    for (0..n) |i| {
+        const a: f64 = @floatFromInt(decoded[i] >> shift);
+        const b: f64 = @floatFromInt(ref_u8[i]);
+        const d = a - b;
+        mse_sum += d * d;
+        sum_a += a;
+        sum_b += b;
+    }
+
+    const nf: f64 = @floatFromInt(n);
+    const mse = mse_sum / nf;
+    const psnr = if (mse < 1e-9) 99.99 else 10.0 * @log10((255.0 * 255.0) / mse);
+
+    const mean_a = sum_a / nf;
+    const mean_b = sum_b / nf;
+    var num: f64 = 0.0;
+    var da2: f64 = 0.0;
+    var db2: f64 = 0.0;
+    for (0..n) |i| {
+        const a: f64 = @as(f64, @floatFromInt(decoded[i] >> shift)) - mean_a;
+        const b: f64 = @as(f64, @floatFromInt(ref_u8[i])) - mean_b;
+        num += a * b;
+        da2 += a * a;
+        db2 += b * b;
+    }
+    const denom = @sqrt(da2 * db2);
+    const corr = if (denom > 1e-9) num / denom else 1.0;
+
+    return .{ .psnr = psnr, .corr = corr };
+}
+
+fn extractFfmpegRefYuv(allocator: std.mem.Allocator, io: std.Io, media_path: []const u8) ![]u8 {
+    const res = try std.process.run(allocator, io, .{
+        .argv = &.{
+            "ffmpeg",   "-v",       "error",
+            "-i",       media_path, "-vframes",
+            "1",        "-f",       "rawvideo",
+            "-pix_fmt", "yuv420p",  "pipe:1",
+        },
+        .stdout_limit = .limited(16 * 1024 * 1024),
+    });
+    defer allocator.free(res.stderr);
+    switch (res.term) {
+        .exited => |code| if (code != 0) {
+            allocator.free(res.stdout);
+            return error.FfmpegFailed;
+        },
+        else => {
+            allocator.free(res.stdout);
+            return error.FfmpegFailed;
+        },
+    }
+    return res.stdout;
+}
+
+fn compareFrameAgainstFfmpeg(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    media_path: [:0]const u8,
+    frame: *const yuv.YuvFrame,
+) !Metrics {
+    const ref_yuv = try extractFfmpegRefYuv(allocator, io, media_path);
+    defer allocator.free(ref_yuv);
+
+    const y_size = frame.width * frame.height;
+    const c_size = ((frame.width + 1) / 2) * ((frame.height + 1) / 2);
+    try std.testing.expectEqual(y_size + c_size * 2, ref_yuv.len);
+
+    const my = computePlaneMetrics(frame.y, ref_yuv[0..y_size], frame.bit_depth);
+    const mu = computePlaneMetrics(frame.u, ref_yuv[y_size .. y_size + c_size], frame.bit_depth);
+    const mv = computePlaneMetrics(frame.v, ref_yuv[y_size + c_size .. y_size + c_size * 2], frame.bit_depth);
+    return .{
+        .psnr_y = my.psnr,
+        .corr_y = my.corr,
+        .psnr_u = mu.psnr,
+        .psnr_v = mv.psnr,
+    };
+}
+
+/// Parses a Baseline JPEG's SOF0 marker to verify width & height.
+fn parseJpegSof0Dimensions(bytes: []const u8) !struct { width: u16, height: u16 } {
+    if (bytes.len < 4 or bytes[0] != 0xFF or bytes[1] != 0xD8) return error.NotJpeg;
+    if (bytes[bytes.len - 2] != 0xFF or bytes[bytes.len - 1] != 0xD9) return error.MissingEoi;
+    var i: usize = 2;
+    while (i + 4 <= bytes.len) {
+        if (bytes[i] != 0xFF) return error.BadMarker;
+        const marker = bytes[i + 1];
+        i += 2;
+        if (marker == 0xD9 or marker == 0xDA) break;
+        const seg_len = std.mem.readInt(u16, bytes[i..][0..2], .big);
+        if (seg_len < 2 or i + seg_len > bytes.len) return error.TruncatedSegment;
+        if (marker == 0xC0 and seg_len >= 9) {
+            const h = std.mem.readInt(u16, bytes[i + 3 ..][0..2], .big);
+            const w = std.mem.readInt(u16, bytes[i + 5 ..][0..2], .big);
+            return .{ .width = w, .height = h };
+        }
+        i += seg_len;
+    }
+    return error.MissingSof0;
+}
+
+test "Video H.264 Baseline (CAVLC) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/subs_movtext.mp4", 1);
+    defer sampled.deinit(allocator);
+    var frame = try h264.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/subs_movtext.mp4", &frame);
+    std.debug.print("\n[H.264 Baseline CAVLC] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Video H.264 High (CABAC + 8x8) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_h264_high.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try h264.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/thumb_h264_high.mkv", &frame);
+    std.debug.print("\n[H.264 High CABAC] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Video HEVC Main (8-bit) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_hevc_main.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try hevc.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/thumb_hevc_main.mkv", &frame);
+    std.debug.print("\n[HEVC Main 8-bit] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Video HEVC Main 10 (10-bit) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_hevc_main10.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try hevc.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/thumb_hevc_main10.mkv", &frame);
+    std.debug.print("\n[HEVC Main10 10-bit] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Thumbnailer E2E extraction (H.264 poster_2_3 & HEVC 10-bit still_16_9)" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const cwd = std.Io.Dir.cwd();
+
+    const poster_path = "tmp/test_thumb_h264_poster.jpg";
+    defer cwd.deleteFile(io, poster_path) catch {};
+    try thumbnailer.extractThumbnail(io, allocator, "tests/fixtures/thumb_h264_high.mkv", .poster_2_3, poster_path);
+    const poster_bytes = try cwd.readFileAlloc(io, poster_path, allocator, .limited(2 * 1024 * 1024));
+    defer allocator.free(poster_bytes);
+    const poster_dims = try parseJpegSof0Dimensions(poster_bytes);
+    try std.testing.expectEqual(@as(u16, 342), poster_dims.width);
+    try std.testing.expectEqual(@as(u16, 513), poster_dims.height);
+
+    const still_path = "tmp/test_thumb_hevc10_still.jpg";
+    defer cwd.deleteFile(io, still_path) catch {};
+    try thumbnailer.extractThumbnail(io, allocator, "tests/fixtures/thumb_hevc_main10.mkv", .still_16_9, still_path);
+    const still_bytes = try cwd.readFileAlloc(io, still_path, allocator, .limited(2 * 1024 * 1024));
+    defer allocator.free(still_bytes);
+    const still_dims = try parseJpegSof0Dimensions(still_bytes);
+    try std.testing.expectEqual(@as(u16, 480), still_dims.width);
+    try std.testing.expectEqual(@as(u16, 270), still_dims.height);
+}

@@ -86,6 +86,8 @@ pub const Movie = struct {
     duration_sec: f64 = 0.0,
     audio_tracks_json: ?[]const u8 = null,
     added_at: i64 = 0,
+    has_thumb: bool = false,
+    thumb_version: u8 = 0,
 
     pub fn clone(self: Movie, allocator: std.mem.Allocator) !Movie {
         const file_path = try allocator.dupe(u8, self.file_path);
@@ -120,6 +122,8 @@ pub const Movie = struct {
             .duration_sec = self.duration_sec,
             .audio_tracks_json = audio_tracks_json,
             .added_at = self.added_at,
+            .has_thumb = self.has_thumb,
+            .thumb_version = self.thumb_version,
         };
     }
 
@@ -146,6 +150,8 @@ pub const Show = struct {
     poster_path: ?[]const u8 = null,
     backdrop_path: ?[]const u8 = null,
     credits_fetched: bool = false,
+    has_thumb: bool = false,
+    thumb_version: u8 = 0,
 
     pub fn clone(self: Show, allocator: std.mem.Allocator) !Show {
         const path = try allocator.dupe(u8, self.path);
@@ -168,6 +174,8 @@ pub const Show = struct {
             .poster_path = poster_path,
             .backdrop_path = backdrop_path,
             .credits_fetched = self.credits_fetched,
+            .has_thumb = self.has_thumb,
+            .thumb_version = self.thumb_version,
         };
     }
 
@@ -195,6 +203,8 @@ pub const Episode = struct {
     duration_sec: f64 = 0.0,
     audio_tracks_json: ?[]const u8 = null,
     added_at: i64 = 0,
+    has_thumb: bool = false,
+    thumb_version: u8 = 0,
 
     pub fn clone(self: Episode, allocator: std.mem.Allocator) !Episode {
         const file_path = try allocator.dupe(u8, self.file_path);
@@ -221,6 +231,8 @@ pub const Episode = struct {
             .duration_sec = self.duration_sec,
             .audio_tracks_json = audio_tracks_json,
             .added_at = self.added_at,
+            .has_thumb = self.has_thumb,
+            .thumb_version = self.thumb_version,
         };
     }
 

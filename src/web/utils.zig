@@ -501,3 +501,51 @@ pub fn urlDecode(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     return try allocator.realloc(out, out_idx);
 }
 
+/// Validates a local generated thumbnail filename against the strict allowlist `^[mes]_[0-9]+\.jpg$`.
+pub fn isValidThumbFilename(name: []const u8) bool {
+    // Minimum valid: "m_1.jpg" (7 chars)
+    if (name.len < 7 or name.len > 32) return false;
+    if (name[0] != 'm' and name[0] != 'e' and name[0] != 's') return false;
+    if (name[1] != '_') return false;
+    if (!std.mem.endsWith(u8, name, ".jpg")) return false;
+    const digits = name[2 .. name.len - 4];
+    if (digits.len == 0) return false;
+    for (digits) |c| {
+        if (!std.ascii.isDigit(c)) return false;
+    }
+    return true;
+}
+
+/// Resolves an item's artwork path for Web UI rendering:
+/// prefers TMDb `tmdb_path` when non-empty; otherwise falls back to `/thumbs/{prefix}_{id}.jpg`
+/// when `has_thumb` is true.
+pub fn resolveArtworkPath(
+    buf: *[40]u8,
+    tmdb_path: ?[]const u8,
+    has_thumb: bool,
+    prefix: u8,
+    id: i64,
+) ?[]const u8 {
+    if (tmdb_path) |p| {
+        if (p.len > 0) return p;
+    }
+    if (has_thumb) {
+        return std.fmt.bufPrint(buf, "/thumbs/{c}_{d}.jpg", .{ prefix, id }) catch null;
+    }
+    return null;
+}
+
+/// Appends the resolved image `src` URL for a poster/still path into an HTML buffer.
+/// Paths starting with `/thumbs/` are emitted verbatim; TMDb paths are prefixed with `tmdb_prefix`.
+pub fn appendArtworkSrc(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    tmdb_prefix: []const u8,
+    artwork_path: []const u8,
+) !void {
+    if (!std.mem.startsWith(u8, artwork_path, "/thumbs/")) {
+        try out.appendSlice(allocator, tmdb_prefix);
+    }
+    try escapeHtml(out, allocator, artwork_path);
+}
+

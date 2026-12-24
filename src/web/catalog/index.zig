@@ -129,7 +129,9 @@ pub fn generateHtml(
                     }
 
                     recent_count += 1;
-                    try cards.appendMovieCard(&recent_cards_buf, allocator, item.item_id, null, mov.clean_name, mov.title, mov.poster_path, null, progress_pct, false, null);
+                    var poster_buf: [40]u8 = undefined;
+                    const resolved_poster = utils.resolveArtworkPath(&poster_buf, mov.poster_path, mov.has_thumb, 'm', mov.id);
+                    try cards.appendMovieCard(&recent_cards_buf, allocator, item.item_id, null, mov.clean_name, mov.title, resolved_poster, null, progress_pct, false, null);
                 }
             }
         } else if (item.media_type == .episode) {
@@ -157,7 +159,9 @@ pub fn generateHtml(
                             }
 
                             recent_count += 1;
-                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, sh.poster_path, ep_badge, progress_pct);
+                            var poster_buf: [40]u8 = undefined;
+                            const resolved_poster = utils.resolveArtworkPath(&poster_buf, sh.poster_path, sh.has_thumb, 's', sh.id);
+                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_poster, ep_badge, progress_pct);
                         }
                     }
                 }
@@ -225,15 +229,18 @@ pub fn generateHtml(
         );
         for (recently_added) |ra| {
             const href_prefix = if (ra.kind == .movie) "/details?id=" else "/show?id=";
-            const has_poster = ra.poster_path != null and ra.poster_path.?.len > 0;
+            var poster_buf: [40]u8 = undefined;
+            const thumb_prefix: u8 = if (ra.kind == .movie) 'm' else 's';
+            const resolved_poster = utils.resolveArtworkPath(&poster_buf, ra.poster_path, ra.has_thumb, thumb_prefix, ra.id);
+            const has_poster = resolved_poster != null;
             try recently_added_section_buf.appendSlice(allocator, "        <div class=\"movie-item\">\n            <div class=\"movie-card");
             if (has_poster) try recently_added_section_buf.appendSlice(allocator, " has-poster");
             try recently_added_section_buf.appendSlice(allocator, "\" data-name=\"");
             try utils.escapeHtml(&recently_added_section_buf, allocator, ra.title);
             try recently_added_section_buf.appendSlice(allocator, "\">\n");
-            if (has_poster) {
-                try recently_added_section_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"/images/posters/w185");
-                try utils.escapeHtml(&recently_added_section_buf, allocator, ra.poster_path.?);
+            if (resolved_poster) |rp| {
+                try recently_added_section_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
+                try utils.appendArtworkSrc(&recently_added_section_buf, allocator, "/images/posters/w185", rp);
                 try recently_added_section_buf.appendSlice(allocator, "\">\n");
             }
             const link_str = try std.fmt.allocPrint(allocator, "                <a href=\"{s}{d}\" class=\"play-link\"></a>\n", .{ href_prefix, ra.id });

@@ -22,9 +22,11 @@ pub fn build(b: *std.Build) void {
     // in this directory.
     const version = b.option([]const u8, "version", "Application version") orelse "development";
     const test_audio = b.option(bool, "test-audio", "Run heavy audio transcoding tests (decodes full MKV videos)") orelse false;
+    const test_video = b.option(bool, "test-video", "Run Pure Zig video I-frame pixel-correlation tests vs FFmpeg") orelse false;
     const options = b.addOptions();
     options.addOption([]const u8, "version", version);
     options.addOption(bool, "test_audio", test_audio);
+    options.addOption(bool, "test_video", test_video);
 
 
     // Here we define an executable. An executable needs to have a root module
@@ -132,6 +134,7 @@ pub fn build(b: *std.Build) void {
     const audio_options = b.addOptions();
     audio_options.addOption([]const u8, "version", version);
     audio_options.addOption(bool, "test_audio", true);
+    audio_options.addOption(bool, "test_video", false);
 
     const audio_test_mod = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
@@ -211,6 +214,29 @@ pub fn build(b: *std.Build) void {
     const run_all_audio_tests = b.addRunArtifact(all_audio_tests);
     const test_audio_step = b.step("test-audio", "Run all heavy audio transcoding tests");
     test_audio_step.dependOn(&run_all_audio_tests.step);
+
+    // Dedicated test step for Pure Zig video I-frame decoder pixel-accuracy verification against FFmpeg
+    const video_options = b.addOptions();
+    video_options.addOption([]const u8, "version", version);
+    video_options.addOption(bool, "test_audio", false);
+    video_options.addOption(bool, "test_video", true);
+
+    const video_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    video_test_mod.addImport("httpx", httpx_dep.module("httpx"));
+    video_test_mod.addImport("zembed", zembed_dep.module("zembed"));
+    video_test_mod.addOptions("build_options", video_options);
+
+    const video_tests = b.addTest(.{
+        .root_module = video_test_mod,
+        .filters = if (test_filter) |f| &.{f} else &.{"Video "},
+    });
+    const run_video_tests = b.addRunArtifact(video_tests);
+    const test_video_step = b.step("test-video", "Run Pure Zig video I-frame decoder pixel-correlation tests vs FFmpeg");
+    test_video_step.dependOn(&run_video_tests.step);
 
     // Just like flags, top level steps are also listed in the `--help` menu.
     //

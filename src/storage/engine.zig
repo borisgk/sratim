@@ -133,6 +133,8 @@ pub const SratimStorage = struct {
     pub const countUnmatchedMovies = media_mod.countUnmatchedMovies;
     pub const totalMovieStorage = media_mod.totalMovieStorage;
     pub const cacheMovieMediaInfo = media_mod.cacheMovieMediaInfo;
+    pub const getMoviesNeedingThumb = media_mod.getMoviesNeedingThumb;
+    pub const setMovieThumbState = media_mod.setMovieThumbState;
 
     // Show & Episode operations
     pub const addOrUpdateShow = media_mod.addOrUpdateShow;
@@ -151,6 +153,10 @@ pub const SratimStorage = struct {
     pub const countEpisodes = media_mod.countEpisodes;
     pub const totalEpisodeStorage = media_mod.totalEpisodeStorage;
     pub const cacheEpisodeMediaInfo = media_mod.cacheEpisodeMediaInfo;
+    pub const getEpisodesNeedingThumb = media_mod.getEpisodesNeedingThumb;
+    pub const setEpisodeThumbState = media_mod.setEpisodeThumbState;
+    pub const getShowsNeedingThumb = media_mod.getShowsNeedingThumb;
+    pub const setShowThumbState = media_mod.setShowThumbState;
     pub const getRecentlyAdded = media_mod.getRecentlyAdded;
 
     // Person & Credit operations
