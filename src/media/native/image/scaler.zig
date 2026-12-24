@@ -3,13 +3,13 @@ const yuv = @import("../video/yuv.zig");
 const RgbImage = yuv.RgbImage;
 
 pub const TargetAspect = enum {
-    poster_2_3, // 342 x 513 (Movies, Shows, .Other)
-    still_16_9, // 480 x 270 (Episodes)
+    poster_2_3, // 684 x 1026 (Movies, Shows, .Other)
+    still_16_9, // 960 x 540 (Episodes)
 
     pub fn dimensions(self: TargetAspect) struct { width: usize, height: usize } {
         return switch (self) {
-            .poster_2_3 => .{ .width = 342, .height = 513 },
-            .still_16_9 => .{ .width = 480, .height = 270 },
+            .poster_2_3 => .{ .width = 684, .height = 1026 },
+            .still_16_9 => .{ .width = 960, .height = 540 },
         };
     }
 };

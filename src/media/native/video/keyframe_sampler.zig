@@ -91,7 +91,7 @@ fn sampleMp4Keyframes(
 
     const vtrk = media.video_track orelse return error.NoVideoTrack;
     const cfg = extractMp4CodecConfig(vtrk.stsd_raw) orelse return error.UnsupportedVideoCodec;
-    if (cfg.codec != .h264 and cfg.codec != .hevc) return error.UnsupportedVideoCodec;
+    if (cfg.codec != .h264 and cfg.codec != .hevc and cfg.codec != .av1) return error.UnsupportedVideoCodec;
 
     // Collect candidate sync sample indices (0-based into vtrk.samples)
     var sync_indices = std.ArrayList(usize).empty;
@@ -185,8 +185,8 @@ fn sampleMkvKeyframes(
     else
         return error.UnsupportedVideoCodec;
 
-    if (codec != .h264 and codec != .hevc) return error.UnsupportedVideoCodec;
-    const extradata_src = vtrk.codec_private orelse return error.MissingExtradata;
+    if (codec != .h264 and codec != .hevc and codec != .av1) return error.UnsupportedVideoCodec;
+    const extradata_src = vtrk.codec_private orelse if (codec == .av1) "" else return error.MissingExtradata;
 
     const file_path_z = try allocator.dupeSentinel(u8, file_path, 0);
     defer allocator.free(file_path_z);
@@ -276,4 +276,9 @@ test "sampleKeyframes extracts H.264 and HEVC keyframes from test fixtures" {
     try std.testing.expectEqual(VideoCodec.h264, mp4.codec);
     try std.testing.expect(mp4.extradata.len > 6);
     try std.testing.expect(mp4.packets.len >= 1);
+
+    var av1 = try sampleKeyframes(allocator, io, "tests/fixtures/av1_10bit_aac.mkv", 4);
+    defer av1.deinit(allocator);
+    try std.testing.expectEqual(VideoCodec.av1, av1.codec);
+    try std.testing.expect(av1.packets.len >= 1);
 }

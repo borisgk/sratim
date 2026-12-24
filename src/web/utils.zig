@@ -1,5 +1,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const thumbnailer = @import("../media/native/thumbnailer.zig");
 
 /// Parse an integer query parameter by name from a URL target string.
 /// Robust against trailing whitespace, encoded characters, or fragment identifiers.
@@ -543,9 +544,14 @@ pub fn appendArtworkSrc(
     tmdb_prefix: []const u8,
     artwork_path: []const u8,
 ) !void {
-    if (!std.mem.startsWith(u8, artwork_path, "/thumbs/")) {
+    if (std.mem.startsWith(u8, artwork_path, "/thumbs/")) {
+        try escapeHtml(out, allocator, artwork_path);
+        var ver_buf: [16]u8 = undefined;
+        const ver_suffix = std.fmt.bufPrint(&ver_buf, "?v={d}", .{thumbnailer.CURRENT_THUMB_VERSION}) catch "";
+        try out.appendSlice(allocator, ver_suffix);
+    } else {
         try out.appendSlice(allocator, tmdb_prefix);
+        try escapeHtml(out, allocator, artwork_path);
     }
-    try escapeHtml(out, allocator, artwork_path);
 }
 

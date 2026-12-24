@@ -3,6 +3,7 @@ const yuv = @import("yuv.zig");
 const sampler = @import("keyframe_sampler.zig");
 const h264 = @import("h264/decoder.zig");
 const hevc = @import("hevc/decoder.zig");
+const av1 = @import("av1/decoder.zig");
 const thumbnailer = @import("../thumbnailer.zig");
 
 const Metrics = struct {
@@ -188,7 +189,7 @@ test "Video HEVC Main 10 (10-bit) pixel accuracy vs FFmpeg" {
     try std.testing.expect(m.corr_y > 0.995);
 }
 
-test "Thumbnailer E2E extraction (H.264 poster_2_3 & HEVC 10-bit still_16_9)" {
+test "Thumbnailer E2E extraction (H.264 poster_2_3, HEVC 10-bit still_16_9 & AV1 10-bit poster_2_3)" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
     const cwd = std.Io.Dir.cwd();
@@ -199,8 +200,8 @@ test "Thumbnailer E2E extraction (H.264 poster_2_3 & HEVC 10-bit still_16_9)" {
     const poster_bytes = try cwd.readFileAlloc(io, poster_path, allocator, .limited(2 * 1024 * 1024));
     defer allocator.free(poster_bytes);
     const poster_dims = try parseJpegSof0Dimensions(poster_bytes);
-    try std.testing.expectEqual(@as(u16, 342), poster_dims.width);
-    try std.testing.expectEqual(@as(u16, 513), poster_dims.height);
+    try std.testing.expectEqual(@as(u16, 684), poster_dims.width);
+    try std.testing.expectEqual(@as(u16, 1026), poster_dims.height);
 
     const still_path = "tmp/test_thumb_hevc10_still.jpg";
     defer cwd.deleteFile(io, still_path) catch {};
@@ -208,6 +209,66 @@ test "Thumbnailer E2E extraction (H.264 poster_2_3 & HEVC 10-bit still_16_9)" {
     const still_bytes = try cwd.readFileAlloc(io, still_path, allocator, .limited(2 * 1024 * 1024));
     defer allocator.free(still_bytes);
     const still_dims = try parseJpegSof0Dimensions(still_bytes);
-    try std.testing.expectEqual(@as(u16, 480), still_dims.width);
-    try std.testing.expectEqual(@as(u16, 270), still_dims.height);
+    try std.testing.expectEqual(@as(u16, 960), still_dims.width);
+    try std.testing.expectEqual(@as(u16, 540), still_dims.height);
+
+    const av1_poster_path = "tmp/test_thumb_av1_10bit_poster.jpg";
+    defer cwd.deleteFile(io, av1_poster_path) catch {};
+    try thumbnailer.extractThumbnail(io, allocator, "tests/fixtures/thumb_av1_10bit.mkv", .poster_2_3, av1_poster_path);
+    const av1_poster_bytes = try cwd.readFileAlloc(io, av1_poster_path, allocator, .limited(2 * 1024 * 1024));
+    defer allocator.free(av1_poster_bytes);
+    const av1_poster_dims = try parseJpegSof0Dimensions(av1_poster_bytes);
+    try std.testing.expectEqual(@as(u16, 684), av1_poster_dims.width);
+    try std.testing.expectEqual(@as(u16, 1026), av1_poster_dims.height);
+}
+
+test "Video AV1 10-bit (av1_10bit_aac.mkv) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/av1_10bit_aac.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try av1.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/av1_10bit_aac.mkv", &frame);
+    std.debug.print("\n[AV1 10-bit av1_10bit_aac] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Video AV1 8-bit (thumb_av1_8bit.mkv) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_av1_8bit.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try av1.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/thumb_av1_8bit.mkv", &frame);
+    std.debug.print("\n[AV1 8-bit thumb_av1_8bit] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
+}
+
+test "Video AV1 10-bit (thumb_av1_10bit.mkv) pixel accuracy vs FFmpeg" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_av1_10bit.mkv", 1);
+    defer sampled.deinit(allocator);
+    var frame = try av1.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+    defer frame.deinit(allocator);
+
+    const m = try compareFrameAgainstFfmpeg(allocator, io, "tests/fixtures/thumb_av1_10bit.mkv", &frame);
+    std.debug.print("\n[AV1 10-bit thumb_av1_10bit] Y PSNR={d:.2} dB (r={d:.6}), U PSNR={d:.2} dB, V PSNR={d:.2} dB\n", .{
+        m.psnr_y, m.corr_y, m.psnr_u, m.psnr_v,
+    });
+    try std.testing.expect(m.psnr_y > 38.0);
+    try std.testing.expect(m.corr_y > 0.995);
 }

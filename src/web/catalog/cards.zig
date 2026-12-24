@@ -214,7 +214,8 @@ pub fn appendEpisodeRecentCard(
     episode_id: i64,
     show_title: []const u8,
     ep_display_name: []const u8,
-    poster_path_opt: ?[]const u8,
+    artwork_path_opt: ?[]const u8,
+    tmdb_prefix: []const u8,
     ep_badge: []const u8,
     progress_pct: ?f64,
 ) !void {
@@ -222,7 +223,7 @@ pub fn appendEpisodeRecentCard(
     const episode_id_str = std.fmt.bufPrint(&episode_id_buf, "{d}", .{episode_id}) catch "";
 
     try cards_buf.appendSlice(allocator, "        <div class=\"movie-item\">\n            <div class=\"movie-card");
-    if (poster_path_opt != null and poster_path_opt.?.len > 0) {
+    if (artwork_path_opt != null and artwork_path_opt.?.len > 0) {
         try cards_buf.appendSlice(allocator, " has-poster");
     }
     try cards_buf.appendSlice(allocator, "\" data-id=\"");
@@ -233,9 +234,9 @@ pub fn appendEpisodeRecentCard(
     try utils.escapeHtml(cards_buf, allocator, ep_display_name);
     try cards_buf.appendSlice(allocator, "\">\n");
 
-    if (poster_path_opt != null and poster_path_opt.?.len > 0) {
+    if (artwork_path_opt != null and artwork_path_opt.?.len > 0) {
         try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
-        try utils.appendArtworkSrc(cards_buf, allocator, "/images/posters/w185", poster_path_opt.?);
+        try utils.appendArtworkSrc(cards_buf, allocator, tmdb_prefix, artwork_path_opt.?);
         try cards_buf.appendSlice(allocator, "\">\n");
     }
 

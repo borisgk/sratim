@@ -159,9 +159,11 @@ pub fn generateHtml(
                             }
 
                             recent_count += 1;
-                            var poster_buf: [40]u8 = undefined;
-                            const resolved_poster = utils.resolveArtworkPath(&poster_buf, sh.poster_path, sh.has_thumb, 's', sh.id);
-                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_poster, ep_badge, progress_pct);
+                            var artwork_buf: [40]u8 = undefined;
+                            const ep_artwork = utils.resolveArtworkPath(&artwork_buf, ep.still_path, ep.has_thumb, 'e', ep.id);
+                            const resolved_artwork = ep_artwork orelse utils.resolveArtworkPath(&artwork_buf, sh.poster_path, sh.has_thumb, 's', sh.id);
+                            const tmdb_prefix: []const u8 = if (ep_artwork != null) "/images/backdrops/original" else "/images/posters/w185";
+                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_artwork, tmdb_prefix, ep_badge, progress_pct);
                         }
                     }
                 }

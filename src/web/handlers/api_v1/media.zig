@@ -586,10 +586,10 @@ pub fn handleGetRecentlyWatched(
                             defer allocator.free(escaped_backdrop);
 
                             var rw_thumb_buf: [40]u8 = undefined;
-                            const rw_thumb_url = if (sh.has_thumb)
-                                (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/s_{d}.jpg", .{ep.show_id}) catch "")
-                            else if (ep.has_thumb)
+                            const rw_thumb_url = if (ep.has_thumb)
                                 (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/e_{d}.jpg", .{item.item_id}) catch "")
+                            else if (sh.has_thumb)
+                                (std.fmt.bufPrint(&rw_thumb_buf, "/thumbs/s_{d}.jpg", .{ep.show_id}) catch "")
                             else
                                 "";
                             const entry = try std.fmt.allocPrint(

@@ -164,9 +164,9 @@ pub const HevcCabac = struct {
     /// Byte-aligned position immediately after `decodeTerminate() == 1` (for tiles/WPP/PCM).
     pub fn alignedBytePosAfterTerminate(self: *const HevcCabac) usize {
         const total_bits_read = self.byte_pos * 8 - self.bits_left;
-        // ivl_offset holds 9 bits: 7 flush bits + 1 stop bit + 1 bit past the stop bit.
-        // Thus the stop bit ended at (total_bits_read - 1), and the next byte boundary is:
-        return (total_bits_read + 6) >> 3;
+        // ivl_offset holds 9 bits: 7 flush bits + 1 low bit + 1 stop bit ending at total_bits_read.
+        // Round up to the next byte boundary (equals self.byte_pos for bits_left in 0..7, including a lone 0x80 stop byte).
+        return (total_bits_read + 7) >> 3;
     }
 
     inline fn readRawBit(self: *HevcCabac) u32 {
@@ -313,3 +313,16 @@ pub const HevcCabac = struct {
         }
     }
 };
+
+test "HevcCabac alignedBytePosAfterTerminate handles all 8 bit alignments including 0x80" {
+    const dummy: [16]u8 = @splat(0);
+    var bits_left: u4 = 0;
+    while (bits_left < 8) : (bits_left += 1) {
+        const cabac = HevcCabac{
+            .data = &dummy,
+            .byte_pos = 10,
+            .bits_left = bits_left,
+        };
+        try std.testing.expectEqual(@as(usize, 10), cabac.alignedBytePosAfterTerminate());
+    }
+}

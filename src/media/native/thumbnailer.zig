@@ -3,6 +3,7 @@ const yuv = @import("video/yuv.zig");
 const sampler = @import("video/keyframe_sampler.zig");
 const h264 = @import("video/h264/decoder.zig");
 const hevc = @import("video/hevc/decoder.zig");
+const av1 = @import("video/av1/decoder.zig");
 const selector = @import("image/selector.zig");
 const scaler = @import("image/scaler.zig");
 const jpeg = @import("image/jpeg_encoder.zig");
@@ -11,16 +12,16 @@ pub const TargetAspect = scaler.TargetAspect;
 
 /// Bump this version whenever new codecs (e.g. Phase 2 AV1) or improved selection
 /// algorithms are added so items that previously failed are retried automatically.
-pub const CURRENT_THUMB_VERSION: u8 = 2;
+pub const CURRENT_THUMB_VERSION: u8 = 6;
 
 pub const DEFAULT_SAMPLE_COUNT: usize = 10;
 pub const DEFAULT_JPEG_QUALITY: u8 = 82;
 
 /// Pure Zig smart video thumbnail extractor (zero external binaries).
 /// 1. Samples up to 10 evenly-spaced IDR keyframes between 10% and 50% of duration.
-/// 2. Decodes each keyframe using Pure Zig H.264 or HEVC I-frame decoders.
+/// 2. Decodes each keyframe using Pure Zig H.264, HEVC, or AV1 I-frame decoders.
 /// 3. Converts to RGB24 and picks the most representative, sharp, non-black frame.
-/// 4. Center-crops and scales to `aspect` (`poster_2_3` 342x513 or `still_16_9` 480x270).
+/// 4. Center-crops and scales to `aspect` (`poster_2_3` 684x1026 or `still_16_9` 960x540).
 /// 5. Encodes a Baseline JFIF JPEG (quality 82) and atomically writes `out_jpeg_path`.
 pub fn extractThumbnail(
     io: std.Io,
@@ -44,7 +45,7 @@ pub fn extractThumbnailToDir(
     defer sampled.deinit(allocator);
 
     if (sampled.packets.len == 0) return error.NoKeyframesFound;
-    if (sampled.codec != .h264 and sampled.codec != .hevc) return error.UnsupportedCodec;
+    if (sampled.codec != .h264 and sampled.codec != .hevc and sampled.codec != .av1) return error.UnsupportedCodec;
 
     var rgb_candidates = std.ArrayList(yuv.RgbImage).empty;
     defer {
@@ -56,6 +57,7 @@ pub fn extractThumbnailToDir(
         var yuv_frame = switch (sampled.codec) {
             .h264 => h264.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
             .hevc => hevc.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
+            .av1 => av1.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
             else => unreachable,
         };
         defer yuv_frame.deinit(allocator);

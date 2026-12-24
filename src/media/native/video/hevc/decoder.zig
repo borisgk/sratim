@@ -896,8 +896,9 @@ pub fn decodeIframe(
         // Slice NAL unit types: 0..9 (non-IRAP) and 16..21 (BLA/IDR/CRA)
         if (!((n.nal_unit_type <= 9) or (n.nal_unit_type >= 16 and n.nal_unit_type <= 21))) continue;
 
-        const rbsp = try ps_mod.rbspFromEbsp(allocator, n.ebsp);
-        defer allocator.free(rbsp);
+        var mapped = try ps_mod.rbspFromEbspWithMap(allocator, n.ebsp);
+        defer mapped.deinit(allocator);
+        const rbsp = mapped.rbsp;
         var br = BitReader.init(rbsp);
 
         const first_slice = (try br.readBit()) != 0;
@@ -1060,6 +1061,8 @@ pub fn decodeIframe(
         _ = try br.readBit();
         br.byteAlign();
         const slice_data_start = br.byteOffset();
+        var cur_ebsp: usize = mapped.rbsp_to_ebsp[@min(slice_data_start, rbsp.len)];
+        var substream_idx: usize = 0;
 
         // Build tile column/row bounds in CTBs
         var col_bd: [65]usize = @splat(0);
@@ -1171,7 +1174,12 @@ pub fn decodeIframe(
                         const at_wpp_row_end = pps.entropy_coding_sync_enabled_flag and (rx + 1 == tx1_ctb);
                         if (at_tile_end or at_wpp_row_end) {
                             _ = ctx.cabac.decodeTerminate();
-                            ctx.cabac.resetEngineAtByte(ctx.cabac.alignedBytePosAfterTerminate());
+                            const next_byte: usize = if (substream_idx < entry_offsets.items.len) blk: {
+                                cur_ebsp += entry_offsets.items[substream_idx];
+                                substream_idx += 1;
+                                break :blk mapped.ebsp_to_rbsp[@min(cur_ebsp, n.ebsp.len)];
+                            } else ctx.cabac.alignedBytePosAfterTerminate();
+                            ctx.cabac.resetEngineAtByte(next_byte);
                             if (at_tile_end) {
                                 ctx.cabac.initContexts(slice_qp_y);
                                 ctx.cur_qp_y = slice_qp_y;

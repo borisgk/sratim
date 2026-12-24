@@ -414,3 +414,58 @@ pub fn parsePpsEbsp(allocator: std.mem.Allocator, ebsp: []const u8) !HevcPps {
     pps.valid = true;
     return pps;
 }
+
+pub const RbspWithMap = struct {
+    rbsp: []u8,
+    ebsp_to_rbsp: []usize,
+    rbsp_to_ebsp: []usize,
+
+    pub fn deinit(self: *RbspWithMap, allocator: std.mem.Allocator) void {
+        allocator.free(self.rbsp);
+        allocator.free(self.ebsp_to_rbsp);
+        allocator.free(self.rbsp_to_ebsp);
+    }
+};
+
+/// Removes `0x00 0x00 0x03` emulation prevention bytes from `ebsp` while recording
+/// bidirectional byte-offset maps between EBSP (used by HEVC entry_point_offsets) and RBSP.
+pub fn rbspFromEbspWithMap(allocator: std.mem.Allocator, ebsp: []const u8) !RbspWithMap {
+    var rbsp = std.ArrayList(u8).empty;
+    errdefer rbsp.deinit(allocator);
+    try rbsp.ensureTotalCapacity(allocator, ebsp.len);
+
+    const ebsp_to_rbsp = try allocator.alloc(usize, ebsp.len + 1);
+    errdefer allocator.free(ebsp_to_rbsp);
+
+    var rbsp_to_ebsp = std.ArrayList(usize).empty;
+    errdefer rbsp_to_ebsp.deinit(allocator);
+    try rbsp_to_ebsp.ensureTotalCapacity(allocator, ebsp.len + 1);
+
+    var zeros: usize = 0;
+    for (ebsp, 0..) |b, i| {
+        ebsp_to_rbsp[i] = rbsp.items.len;
+        if (zeros >= 2 and b == 0x03) {
+            zeros = 0;
+            continue;
+        }
+        try rbsp.append(allocator, b);
+        try rbsp_to_ebsp.append(allocator, i);
+        if (b == 0x00) {
+            zeros += 1;
+        } else {
+            zeros = 0;
+        }
+    }
+    ebsp_to_rbsp[ebsp.len] = rbsp.items.len;
+    try rbsp_to_ebsp.append(allocator, ebsp.len);
+
+    const rbsp_slice = try rbsp.toOwnedSlice(allocator);
+    errdefer allocator.free(rbsp_slice);
+    const r2e_slice = try rbsp_to_ebsp.toOwnedSlice(allocator);
+
+    return .{
+        .rbsp = rbsp_slice,
+        .ebsp_to_rbsp = ebsp_to_rbsp,
+        .rbsp_to_ebsp = r2e_slice,
+    };
+}
