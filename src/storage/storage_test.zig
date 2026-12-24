@@ -1711,6 +1711,17 @@ test "SratimStorage: getRecentlyAdded interleaves movies and smart-groups TV sho
     try testing.expectEqualStrings("2 Seasons", recent[2].badge);
     try testing.expectEqualStrings("Arrival", recent[3].title);
     try testing.expectEqualStrings("2016", recent[3].badge);
+
+    var lib_stats = try storage.getLibraryStatsMap(allocator);
+    defer lib_stats.deinit();
+    const mov_st = lib_stats.get(mov_lib.id).?;
+    try testing.expectEqual(@as(usize, 1), mov_st.movies);
+    const show_st = lib_stats.get(show_lib.id).?;
+    try testing.expectEqual(@as(usize, 3), show_st.shows);
+    try testing.expectEqual(@as(usize, 5), show_st.seasons); // Severance S1+S2, Andor S2, Dark S1+S2
+    try testing.expectEqual(@as(usize, 7), show_st.episodes);
+    const other_st = lib_stats.get(other_lib.id).?;
+    try testing.expectEqual(@as(usize, 1), other_st.movies);
 }
 
 

@@ -17,6 +17,8 @@ pub const renameLibrary = library.renameLibrary;
 pub const deleteLibrary = library.deleteLibrary;
 pub const markAllMoviesAbsent = library.markAllMoviesAbsent;
 pub const markAllShowsAbsent = library.markAllShowsAbsent;
+pub const LibraryStats = library.LibraryStats;
+pub const getLibraryStatsMap = library.getLibraryStatsMap;
 
 // Movie operations
 pub const addOrUpdateMovie = movies.addOrUpdateMovie;

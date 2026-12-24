@@ -33,6 +33,11 @@ pub fn generateHtml(
     var sidebar_libs_buf = std.ArrayList(u8).empty;
     defer sidebar_libs_buf.deinit(allocator);
 
+    const cat = database.catalog orelse return "";
+
+    var lib_stats_map = try cat.getLibraryStatsMap(allocator);
+    defer lib_stats_map.deinit();
+
     if (libraries.len == 0) {
         try cards_buf.appendSlice(allocator,
             \\            <div class="empty-state">
@@ -73,13 +78,28 @@ pub fn generateHtml(
                 .Shows => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"18\" height=\"18\"><rect x=\"2\" y=\"7\" width=\"20\" height=\"15\" rx=\"2\" ry=\"2\"/><polyline points=\"17 2 12 7 7 2\"/></svg>",
                 .Other => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"18\" height=\"18\"><path d=\"M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z\"/></svg>",
             };
-            const nav_start = try std.fmt.allocPrint(allocator, "                        <a href=\"/library?id={d}\" class=\"hub-nav-item\">\n                            <span class=\"hub-nav-item-main\">\n                                <span class=\"hub-nav-icon {s}\">{s}</span>\n                                <span class=\"hub-nav-item-text\">", .{ lib.id, icon_class, icon_svg });
+            const nav_start = try std.fmt.allocPrint(allocator, "                        <a href=\"/library?id={d}\" class=\"hub-nav-item lib-item\">\n                            <span class=\"hub-nav-icon {s}\">{s}</span>\n                            <span class=\"hub-nav-item-col\">\n                                <span class=\"hub-nav-item-text\">", .{ lib.id, icon_class, icon_svg });
             defer allocator.free(nav_start);
             try sidebar_libs_buf.appendSlice(allocator, nav_start);
             try utils.escapeHtml(&sidebar_libs_buf, allocator, lib.name);
-            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                            </span>\n                            <span class=\"hub-nav-badge\">");
-            try sidebar_libs_buf.appendSlice(allocator, lib.lib_type.toString());
-            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                        </a>\n");
+            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                                <span class=\"hub-nav-stats\">");
+
+            const st: db_mod.engine.media_mod.LibraryStats = lib_stats_map.get(lib.id) orelse .{};
+            var stats_buf: [128]u8 = undefined;
+            const stats_str = switch (lib.lib_type) {
+                .Movies => std.fmt.bufPrint(&stats_buf, "{d} {s}", .{ st.movies, if (st.movies == 1) "movie" else "movies" }) catch "",
+                .Shows => std.fmt.bufPrint(&stats_buf, "{d} {s} · {d} {s} · {d} {s}", .{
+                    st.shows,
+                    if (st.shows == 1) "show" else "shows",
+                    st.seasons,
+                    if (st.seasons == 1) "season" else "seasons",
+                    st.episodes,
+                    if (st.episodes == 1) "ep" else "eps",
+                }) catch "",
+                .Other => std.fmt.bufPrint(&stats_buf, "{d} {s}", .{ st.movies, if (st.movies == 1) "asset" else "assets" }) catch "",
+            };
+            try sidebar_libs_buf.appendSlice(allocator, stats_str);
+            try sidebar_libs_buf.appendSlice(allocator, "</span>\n                            </span>\n                        </a>\n");
         }
     }
 
@@ -94,8 +114,6 @@ pub fn generateHtml(
     defer recent_cards_buf.deinit(allocator);
 
     var recent_count: usize = 0;
-
-    const cat = database.catalog orelse return "";
 
     for (recent_items) |item| {
         if (item.media_type == .movie) {
@@ -155,8 +173,16 @@ pub fn generateHtml(
             \\            <h2 class="hub-section-title">Continue Watching</h2>
             \\            <p class="hub-section-subtitle">Pick up right where you left off across movies and episodes.</p>
             \\        </div>
+            \\        <div class="hub-carousel-controls" data-carousel-controls="continue-watching-row">
+            \\            <button type="button" class="hub-carousel-btn" data-dir="-1" aria-label="Scroll Continue Watching left">
+            \\                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="18" height="18"><polyline points="15 18 9 12 15 6"/></svg>
+            \\            </button>
+            \\            <button type="button" class="hub-carousel-btn" data-dir="1" aria-label="Scroll Continue Watching right">
+            \\                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="18" height="18"><polyline points="9 18 15 12 9 6"/></svg>
+            \\            </button>
+            \\        </div>
             \\    </div>
-            \\    <div class="hub-poster-grid">
+            \\    <div class="hub-carousel-row" id="continue-watching-row">
         );
         try recently_watched_section_buf.appendSlice(allocator, recent_cards_buf.items);
         try recently_watched_section_buf.appendSlice(allocator,
@@ -169,7 +195,7 @@ pub fn generateHtml(
     var recently_added_section_buf = std.ArrayList(u8).empty;
     defer recently_added_section_buf.deinit(allocator);
 
-    const recently_added = cat.getRecentlyAdded(allocator, 10) catch &.{};
+    const recently_added = cat.getRecentlyAdded(allocator, 20) catch &.{};
     defer {
         for (recently_added) |*ra| {
             var mut = ra.*;
@@ -186,8 +212,16 @@ pub fn generateHtml(
             \\            <h2 class="hub-section-title">Recently Added</h2>
             \\            <p class="hub-section-subtitle">Latest movies, episodes, and seasons added to your libraries.</p>
             \\        </div>
+            \\        <div class="hub-carousel-controls" data-carousel-controls="recently-added-row">
+            \\            <button type="button" class="hub-carousel-btn" data-dir="-1" aria-label="Scroll Recently Added left">
+            \\                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="18" height="18"><polyline points="15 18 9 12 15 6"/></svg>
+            \\            </button>
+            \\            <button type="button" class="hub-carousel-btn" data-dir="1" aria-label="Scroll Recently Added right">
+            \\                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="18" height="18"><polyline points="9 18 15 12 9 6"/></svg>
+            \\            </button>
+            \\        </div>
             \\    </div>
-            \\    <div class="hub-poster-grid">
+            \\    <div class="hub-carousel-row" id="recently-added-row">
         );
         for (recently_added) |ra| {
             const href_prefix = if (ra.kind == .movie) "/details?id=" else "/show?id=";

@@ -208,6 +208,34 @@
         }
         if (hubBackdrop) hubBackdrop.addEventListener('click', closeMobileSidebar);
 
+        function updateCarouselControls() {
+            document.querySelectorAll('[data-carousel-controls]').forEach(ctrl => {
+                const row = document.getElementById(ctrl.dataset.carouselControls);
+                if (!row) return;
+                const maxScroll = Math.max(0, row.scrollWidth - row.clientWidth);
+                ctrl.classList.toggle('is-hidden', maxScroll <= 4);
+                const prevBtn = ctrl.querySelector('[data-dir="-1"]');
+                const nextBtn = ctrl.querySelector('[data-dir="1"]');
+                if (prevBtn) prevBtn.disabled = row.scrollLeft <= 2;
+                if (nextBtn) nextBtn.disabled = row.scrollLeft >= maxScroll - 2;
+            });
+        }
+
+        document.querySelectorAll('[data-carousel-controls]').forEach(ctrl => {
+            const row = document.getElementById(ctrl.dataset.carouselControls);
+            if (!row) return;
+            ctrl.querySelectorAll('.hub-carousel-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const dir = Number(btn.dataset.dir) || 1;
+                    const step = Math.max(200, Math.round(row.clientWidth * 0.8));
+                    row.scrollBy({ left: dir * step, behavior: 'smooth' });
+                });
+            });
+            row.addEventListener('scroll', updateCarouselControls, { passive: true });
+        });
+        window.addEventListener('resize', updateCarouselControls, { passive: true });
+        requestAnimationFrame(updateCarouselControls);
+
         if (hubSearch) {
             hubSearch.addEventListener('input', (e) => {
                 const q = e.target.value.trim().toLowerCase();
@@ -220,6 +248,7 @@
                     const name = (el.dataset.name || el.textContent || '').toLowerCase();
                     el.style.display = (!q || name.includes(q)) ? '' : 'none';
                 });
+                updateCarouselControls();
             });
         }
 

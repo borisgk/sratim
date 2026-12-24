@@ -240,3 +240,58 @@ pub fn markAllShowsAbsent(self: *SratimStorage, library_id: i64) void {
         }
     }
 }
+
+pub const LibraryStats = struct {
+    movies: usize = 0,
+    shows: usize = 0,
+    seasons: usize = 0,
+    episodes: usize = 0,
+};
+
+/// Computes per-library present item counts (movies/assets, shows, distinct seasons, episodes) in one lock pass.
+pub fn getLibraryStatsMap(self: *SratimStorage, allocator: std.mem.Allocator) !std.AutoHashMap(i64, LibraryStats) {
+    self.readLock();
+    defer self.readUnlock();
+
+    var map = std.AutoHashMap(i64, LibraryStats).init(allocator);
+    errdefer map.deinit();
+
+    var m_it = self.movies.iterator();
+    while (m_it.next()) |e| {
+        if (!e.value_ptr.is_present) continue;
+        const gop = try map.getOrPut(e.value_ptr.library_id);
+        if (!gop.found_existing) gop.value_ptr.* = .{};
+        gop.value_ptr.movies += 1;
+    }
+
+    var sh_it = self.shows.iterator();
+    while (sh_it.next()) |e| {
+        if (!e.value_ptr.is_present) continue;
+        const gop = try map.getOrPut(e.value_ptr.library_id);
+        if (!gop.found_existing) gop.value_ptr.* = .{};
+        gop.value_ptr.shows += 1;
+    }
+
+    const SeasonKey = struct { show_id: i64, season: i32 };
+    var seen_seasons = std.AutoHashMap(SeasonKey, void).init(allocator);
+    defer seen_seasons.deinit();
+
+    var ep_it = self.episodes.iterator();
+    while (ep_it.next()) |e| {
+        const ep = e.value_ptr;
+        if (!ep.is_present) continue;
+        const sh = self.shows.get(ep.show_id) orelse continue;
+        if (!sh.is_present) continue;
+
+        const gop = try map.getOrPut(sh.library_id);
+        if (!gop.found_existing) gop.value_ptr.* = .{};
+        gop.value_ptr.episodes += 1;
+
+        const sgop = try seen_seasons.getOrPut(.{ .show_id = ep.show_id, .season = ep.season });
+        if (!sgop.found_existing) {
+            gop.value_ptr.seasons += 1;
+        }
+    }
+
+    return map;
+}

@@ -117,6 +117,7 @@ pub const SratimStorage = struct {
     pub const deleteLibrary = media_mod.deleteLibrary;
     pub const markAllMoviesAbsent = media_mod.markAllMoviesAbsent;
     pub const markAllShowsAbsent = media_mod.markAllShowsAbsent;
+    pub const getLibraryStatsMap = media_mod.getLibraryStatsMap;
 
     // Movie operations
     pub const addOrUpdateMovie = media_mod.addOrUpdateMovie;

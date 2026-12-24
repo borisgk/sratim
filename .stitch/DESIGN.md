@@ -182,11 +182,11 @@ typography:
 
 ## 5. Layout Principles
 
-- **Container & Rhythm**: Centered column (`max-width: 1200px`; `1280px` on Analytics) with `60px 20px` page padding (`30px 24px 80px` on Analytics), `40–50px` section spacing, and `16–30px` grid gutters on a `4px`/`8px` spacing scale.
+- **Container & Rhythm**: Full-width main canvas next to the `264px` sticky left sidebar on Home (`max-width: none`, `36px 44px` padding); centered `1200px` (`1280px` on Analytics) column on detail/admin views, with `40–50px` section spacing and `16–30px` gutters on a `4px`/`8px` spacing scale.
 - **Grids & Rows**:
-  - Library cards: `repeat(auto-fill, minmax(320px, 1fr))`, `30px` gap.
-  - Poster grids: `repeat(auto-fill, minmax(180px, 1fr))`, `24px 20px` gap.
-  - Horizontal carousels (Continue Watching / Recently Added): flex row with `170px` fixed-width `2:3` poster items and `20px` gap.
+  - Library cards: `repeat(auto-fill, minmax(260px, 1fr))` on Home (`22px` gap); `repeat(auto-fill, minmax(320px, 1fr))` (`30px` gap) in standalone views.
+  - Poster grids (Library views): `repeat(auto-fill, minmax(180px, 1fr))`, `24px 20px` gap.
+  - Horizontal single-row carousels (Home Continue Watching / Recently Added): full-width `flex-nowrap` scrollable row with `175px` (`145px` mobile) `2:3` poster items, `18px` gap, scroll-snap, and `36×36px` circular frosted Prev/Next controls in each section header.
   - Cast grid: `5` columns desktop → `4` (`<= 1100px`) → `3` (`<= 850px`) → `2` (`<= 550px`), `110px` circular avatars (`90px` mobile).
   - Admin & Analytics: 2-column chart/management grids collapsing to 1 column at `<= 1024px` / `<= 900px`.
 - **Responsive Breakpoints**: `1100px`, `1024px`, `900px`, `850px`, `768px` (details hero & episode rows stack), `640px` (season tabs scroll left-aligned), `600px` (person header & footer stack), `550px`.
