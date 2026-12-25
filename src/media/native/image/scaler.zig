@@ -55,6 +55,24 @@ pub fn cropAndScale(
 
     if (scale_x >= 1.5 or scale_y >= 1.5) {
         // Area/box average downscaling for crisp anti-aliased thumbnails
+        var sx0_stack: [4096]usize = undefined;
+        var sx1_stack: [4096]usize = undefined;
+        const heap_x0 = if (dst_w > sx0_stack.len) try allocator.alloc(usize, dst_w) else null;
+        defer if (heap_x0) |buf| allocator.free(buf);
+        const heap_x1 = if (dst_w > sx1_stack.len) try allocator.alloc(usize, dst_w) else null;
+        defer if (heap_x1) |buf| allocator.free(buf);
+        const sx0_lut = if (heap_x0) |buf| buf else sx0_stack[0..dst_w];
+        const sx1_lut = if (heap_x1) |buf| buf else sx1_stack[0..dst_w];
+
+        for (0..dst_w) |dx| {
+            const sx0_f = crop_x + @as(f64, @floatFromInt(dx)) * scale_x;
+            const sx1_f = crop_x + @as(f64, @floatFromInt(dx + 1)) * scale_x;
+            const sx0: usize = @min(src.width - 1, @as(usize, @intFromFloat(@max(0.0, @floor(sx0_f)))));
+            const sx1: usize = @min(src.width, @max(sx0 + 1, @as(usize, @intFromFloat(@ceil(sx1_f)))));
+            sx0_lut[dx] = sx0;
+            sx1_lut[dx] = sx1;
+        }
+
         for (0..dst_h) |dy| {
             const sy0_f = crop_y + @as(f64, @floatFromInt(dy)) * scale_y;
             const sy1_f = crop_y + @as(f64, @floatFromInt(dy + 1)) * scale_y;
@@ -62,10 +80,8 @@ pub fn cropAndScale(
             const sy1: usize = @min(src.height, @max(sy0 + 1, @as(usize, @intFromFloat(@ceil(sy1_f)))));
 
             for (0..dst_w) |dx| {
-                const sx0_f = crop_x + @as(f64, @floatFromInt(dx)) * scale_x;
-                const sx1_f = crop_x + @as(f64, @floatFromInt(dx + 1)) * scale_x;
-                const sx0: usize = @min(src.width - 1, @as(usize, @intFromFloat(@max(0.0, @floor(sx0_f)))));
-                const sx1: usize = @min(src.width, @max(sx0 + 1, @as(usize, @intFromFloat(@ceil(sx1_f)))));
+                const sx0 = sx0_lut[dx];
+                const sx1 = sx1_lut[dx];
 
                 var sum_r: u64 = 0;
                 var sum_g: u64 = 0;
@@ -89,34 +105,61 @@ pub fn cropAndScale(
             }
         }
     } else {
-        // Bilinear interpolation
+        // Bilinear interpolation in Q12 fixed-point with precomputed X LUTs
+        var x0_stack: [4096]usize = undefined;
+        var x1_stack: [4096]usize = undefined;
+        var fx_stack: [4096]u16 = undefined;
+        const heap_x0 = if (dst_w > x0_stack.len) try allocator.alloc(usize, dst_w) else null;
+        defer if (heap_x0) |buf| allocator.free(buf);
+        const heap_x1 = if (dst_w > x1_stack.len) try allocator.alloc(usize, dst_w) else null;
+        defer if (heap_x1) |buf| allocator.free(buf);
+        const heap_fx = if (dst_w > fx_stack.len) try allocator.alloc(u16, dst_w) else null;
+        defer if (heap_fx) |buf| allocator.free(buf);
+        const x0_lut = if (heap_x0) |buf| buf else x0_stack[0..dst_w];
+        const x1_lut = if (heap_x1) |buf| buf else x1_stack[0..dst_w];
+        const fx_q12_lut = if (heap_fx) |buf| buf else fx_stack[0..dst_w];
+
+        for (0..dst_w) |dx| {
+            const sx_f = crop_x + (@as(f64, @floatFromInt(dx)) + 0.5) * scale_x - 0.5;
+            const sx_clamped = std.math.clamp(sx_f, 0.0, src_w_f - 1.0);
+            const x0: usize = @intFromFloat(@floor(sx_clamped));
+            const x1: usize = @min(src.width - 1, x0 + 1);
+            const fx: f64 = sx_clamped - @as(f64, @floatFromInt(x0));
+            x0_lut[dx] = x0 * 3;
+            x1_lut[dx] = x1 * 3;
+            fx_q12_lut[dx] = @intFromFloat(@round(fx * 4096.0));
+        }
+
+        const src_stride = src.width * 3;
         for (0..dst_h) |dy| {
             const sy_f = crop_y + (@as(f64, @floatFromInt(dy)) + 0.5) * scale_y - 0.5;
             const sy_clamped = std.math.clamp(sy_f, 0.0, src_h_f - 1.0);
             const y0: usize = @intFromFloat(@floor(sy_clamped));
             const y1: usize = @min(src.height - 1, y0 + 1);
-            const fy: f64 = sy_clamped - @as(f64, @floatFromInt(y0));
+            const fy_f: f64 = sy_clamped - @as(f64, @floatFromInt(y0));
+            const fy: u32 = @intFromFloat(@round(fy_f * 4096.0));
+            const inv_fy: u32 = 4096 - fy;
+
+            const row0_off = y0 * src_stride;
+            const row1_off = y1 * src_stride;
+            const dst_row_off = dy * dst_w * 3;
 
             for (0..dst_w) |dx| {
-                const sx_f = crop_x + (@as(f64, @floatFromInt(dx)) + 0.5) * scale_x - 0.5;
-                const sx_clamped = std.math.clamp(sx_f, 0.0, src_w_f - 1.0);
-                const x0: usize = @intFromFloat(@floor(sx_clamped));
-                const x1: usize = @min(src.width - 1, x0 + 1);
-                const fx: f64 = sx_clamped - @as(f64, @floatFromInt(x0));
+                const fx: u32 = fx_q12_lut[dx];
+                const inv_fx: u32 = 4096 - fx;
+                const x0_off = x0_lut[dx];
+                const x1_off = x1_lut[dx];
 
-                const idx00 = (y0 * src.width + x0) * 3;
-                const idx10 = (y0 * src.width + x1) * 3;
-                const idx01 = (y1 * src.width + x0) * 3;
-                const idx11 = (y1 * src.width + x1) * 3;
-                const dst_idx = (dy * dst_w + dx) * 3;
+                const idx00 = row0_off + x0_off;
+                const idx10 = row0_off + x1_off;
+                const idx01 = row1_off + x0_off;
+                const idx11 = row1_off + x1_off;
+                const dst_idx = dst_row_off + dx * 3;
 
                 inline for (0..3) |c| {
-                    const top = @as(f64, @floatFromInt(src.pixels[idx00 + c])) * (1.0 - fx) +
-                        @as(f64, @floatFromInt(src.pixels[idx10 + c])) * fx;
-                    const bot = @as(f64, @floatFromInt(src.pixels[idx01 + c])) * (1.0 - fx) +
-                        @as(f64, @floatFromInt(src.pixels[idx11 + c])) * fx;
-                    const val = top * (1.0 - fy) + bot * fy;
-                    out[dst_idx + c] = @intCast(std.math.clamp(@as(i32, @intFromFloat(@round(val))), 0, 255));
+                    const top: u32 = @as(u32, src.pixels[idx00 + c]) * inv_fx + @as(u32, src.pixels[idx10 + c]) * fx;
+                    const bot: u32 = @as(u32, src.pixels[idx01 + c]) * inv_fx + @as(u32, src.pixels[idx11 + c]) * fx;
+                    out[dst_idx + c] = @intCast((top * inv_fy + bot * fy + (1 << 23)) >> 24);
                 }
             }
         }

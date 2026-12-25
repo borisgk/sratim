@@ -128,17 +128,43 @@ pub const Ec = struct {
         if (self.allow_update_cdf) {
             const count = cdf[n_symbols];
             const rate: u4 = @intCast(4 + (count >> 4) + @as(u16, @intFromBool(n_symbols > 2)));
-            var i: usize = 0;
-            while (i < val) : (i += 1) {
-                cdf[i] += (32768 - cdf[i]) >> rate;
-            }
-            while (i < n_symbols) : (i += 1) {
-                cdf[i] -= cdf[i] >> rate;
+            if (n_symbols <= 4) {
+                updateCdfVec(4, cdf, n_symbols, val, rate);
+            } else if (n_symbols <= 8) {
+                updateCdfVec(8, cdf, n_symbols, val, rate);
+            } else if (n_symbols <= 16) {
+                updateCdfVec(16, cdf, n_symbols, val, rate);
+            } else {
+                var i: usize = 0;
+                while (i < val) : (i += 1) {
+                    cdf[i] += (32768 - cdf[i]) >> rate;
+                }
+                while (i < n_symbols) : (i += 1) {
+                    cdf[i] -= cdf[i] >> rate;
+                }
             }
             cdf[n_symbols] = count + @as(u16, @intFromBool(count < 32));
         }
 
         return val;
+    }
+
+    inline fn updateCdfVec(comptime N: usize, cdf: []u16, n_symbols: usize, val: usize, rate: u4) void {
+        var tmp: [N]u16 = @splat(0);
+        @memcpy(tmp[0..n_symbols], cdf[0..n_symbols]);
+        const cur: @Vector(N, u16) = tmp;
+        const v_rate: @Vector(N, u4) = @splat(rate);
+        const v_32768: @Vector(N, u16) = @splat(32768);
+        const idx_vec: @Vector(N, u16) = comptime blk: {
+            var arr: [N]u16 = undefined;
+            for (0..N) |k| arr[k] = @intCast(k);
+            break :blk arr;
+        };
+        const is_lt = idx_vec < @as(@Vector(N, u16), @splat(@intCast(val)));
+        const inc = (v_32768 - cur) >> v_rate;
+        const dec = cur >> v_rate;
+        const updated: [N]u16 = @select(u16, is_lt, cur + inc, cur - dec);
+        @memcpy(cdf[0..n_symbols], updated[0..n_symbols]);
     }
 
     /// Reads an `n`-bit unsigned literal (MSB first, equiprobable).

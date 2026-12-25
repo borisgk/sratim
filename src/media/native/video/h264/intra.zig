@@ -40,23 +40,6 @@ fn v4x4(rem6: usize, r: usize, c: usize) i32 {
     return LEVEL_SCALE_4X4_V[rem6][2];
 }
 
-fn v8x8(rem6: usize, r: usize, c: usize) i32 {
-    const rm = r & 3;
-    const cm = c & 3;
-    if ((rm == 0 or rm == 2) and (cm == 0 or cm == 2)) return LEVEL_SCALE_8X8_V[rem6][0];
-    if ((rm == 1 or rm == 3) and (cm == 1 or cm == 3)) return LEVEL_SCALE_8X8_V[rem6][1];
-    if ((rm == 2 and cm == 2)) return LEVEL_SCALE_8X8_V[rem6][0];
-    // Exact Table 8-14 / 8.5.10 mapping:
-    const r_mod = r % 4;
-    const c_mod = c % 4;
-    if ((r_mod == 0) and (c_mod == 0)) return LEVEL_SCALE_8X8_V[rem6][0];
-    if ((r_mod == 1 or r_mod == 3) and (c_mod == 1 or c_mod == 3)) return LEVEL_SCALE_8X8_V[rem6][1];
-    if (r_mod == 2 and c_mod == 2) return LEVEL_SCALE_8X8_V[rem6][2];
-    if ((r_mod == 0 and (c_mod == 1 or c_mod == 3)) or ((r_mod == 1 or r_mod == 3) and c_mod == 0)) return LEVEL_SCALE_8X8_V[rem6][3];
-    if ((r_mod == 0 and c_mod == 2) or (r_mod == 2 and c_mod == 0)) return LEVEL_SCALE_8X8_V[rem6][4];
-    return LEVEL_SCALE_8X8_V[rem6][5];
-}
-
 fn v8x8Exact(rem6: usize, r: usize, c: usize) i32 {
     const r4 = r & 3;
     const c4 = c & 3;

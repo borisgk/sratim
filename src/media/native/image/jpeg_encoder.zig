@@ -1,5 +1,6 @@
 const std = @import("std");
 const yuv = @import("../video/yuv.zig");
+const dsp = @import("../audio/dsp.zig");
 const RgbImage = yuv.RgbImage;
 
 // Standard ITU-T T.81 Annex K luminance & chrominance quantization tables (zigzag order)
@@ -34,6 +35,16 @@ const ZIGZAG = [64]u8{
     29, 22, 15, 23, 30, 37, 44, 51,
     58, 59, 52, 45, 38, 31, 39, 46,
     53, 60, 61, 54, 47, 55, 62, 63,
+};
+
+// Transposed zigzag index map for reading from transposed 2D DCT output directly.
+const ZIGZAG_T: [64]u8 = blk: {
+    var zt: [64]u8 = undefined;
+    for (0..64) |i| {
+        const idx = ZIGZAG[i];
+        zt[i] = ((idx & 7) << 3) | (idx >> 3);
+    }
+    break :blk zt;
 };
 
 // Standard ITU-T T.81 Annex K Huffman specifications
@@ -118,12 +129,13 @@ const DCT_COS: [8][8]f32 = blk: {
 const JpegBitWriter = struct {
     out: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
-    bit_buf: u32 = 0,
-    bit_cnt: u5 = 0,
+    bit_buf: u64 = 0,
+    bit_cnt: u6 = 0,
 
-    fn putBits(self: *JpegBitWriter, code: u32, len: u5) !void {
+    fn putBits(self: *JpegBitWriter, code: u32, len: u6) !void {
         if (len == 0) return;
-        self.bit_buf = (self.bit_buf << len) | (code & ((@as(u32, 1) << len) - 1));
+        const masked: u64 = @as(u64, code) & ((@as(u64, 1) << len) - 1);
+        self.bit_buf = (self.bit_buf << len) | masked;
         var total: usize = @as(usize, self.bit_cnt) + @as(usize, len);
         while (total >= 8) {
             total -= 8;
@@ -137,14 +149,14 @@ const JpegBitWriter = struct {
         if (self.bit_cnt == 0) {
             self.bit_buf = 0;
         } else {
-            self.bit_buf &= (@as(u32, 1) << self.bit_cnt) - 1;
+            self.bit_buf &= (@as(u64, 1) << self.bit_cnt) - 1;
         }
     }
 
     fn flush(self: *JpegBitWriter) !void {
         if (self.bit_cnt > 0) {
-            const pad: u5 = @intCast(8 - @as(usize, self.bit_cnt));
-            try self.putBits((@as(u32, 1) << pad) - 1, pad);
+            const pad: u6 = @intCast(8 - @as(usize, self.bit_cnt));
+            try self.putBits(@intCast((@as(u64, 1) << pad) - 1), pad);
         }
     }
 };
@@ -160,27 +172,80 @@ fn scaleQuantTable(base: [64]u8, quality: u8) [64]u8 {
     return out;
 }
 
-fn fdct8x8(block: *const [64]f32) [64]f32 {
-    var tmp: [64]f32 = undefined;
-    // Row 1D DCT
-    for (0..8) |row| {
-        for (0..8) |u| {
-            var sum: f32 = 0.0;
-            for (0..8) |x| {
-                sum += block[row * 8 + x] * DCT_COS[u][x];
-            }
-            tmp[row * 8 + u] = sum;
-        }
+const Vec8f = @Vector(8, f32);
+
+/// Vectorized 8-point orthonormal 1D DCT-II butterfly applied simultaneously across 8 columns.
+inline fn fdct8ColVec(rows: [8]Vec8f) [8]Vec8f {
+    const s0 = rows[0] + rows[7];
+    const s1 = rows[1] + rows[6];
+    const s2 = rows[2] + rows[5];
+    const s3 = rows[3] + rows[4];
+    const s4 = rows[3] - rows[4];
+    const s5 = rows[2] - rows[5];
+    const s6 = rows[1] - rows[6];
+    const s7 = rows[0] - rows[7];
+
+    const e0 = s0 + s3;
+    const e1 = s1 + s2;
+    const e2 = s1 - s2;
+    const e3 = s0 - s3;
+
+    const c0: Vec8f = @splat(0.35355339059327373);
+    const e_c2: Vec8f = @splat(0.46193976625564337);
+    const e_c6: Vec8f = @splat(0.19134171618254492);
+    const o_c1: Vec8f = @splat(0.49039264020161522);
+    const o_c3: Vec8f = @splat(0.41573480615127262);
+    const o_c5: Vec8f = @splat(0.27778511650980114);
+    const o_c7: Vec8f = @splat(0.09754516100806417);
+
+    var out: [8]Vec8f = undefined;
+    out[0] = (e0 + e1) * c0;
+    out[4] = (e0 - e1) * c0;
+    out[2] = dsp.mulAdd(Vec8f, e3, e_c2, e2 * e_c6);
+    out[6] = dsp.mulAdd(Vec8f, e3, e_c6, -e2 * e_c2);
+
+    out[1] = dsp.mulAdd(Vec8f, s7, o_c1, dsp.mulAdd(Vec8f, s6, o_c3, dsp.mulAdd(Vec8f, s5, o_c5, s4 * o_c7)));
+    out[3] = dsp.mulAdd(Vec8f, s7, o_c3, dsp.mulAdd(Vec8f, s6, -o_c7, dsp.mulAdd(Vec8f, s5, -o_c1, -s4 * o_c5)));
+    out[5] = dsp.mulAdd(Vec8f, s7, o_c5, dsp.mulAdd(Vec8f, s6, -o_c1, dsp.mulAdd(Vec8f, s5, o_c7, s4 * o_c3)));
+    out[7] = dsp.mulAdd(Vec8f, s7, o_c7, dsp.mulAdd(Vec8f, s6, -o_c5, dsp.mulAdd(Vec8f, s5, o_c3, -s4 * o_c1)));
+    return out;
+}
+
+/// Computes the transposed 2D 8x8 FDCT (`out[u * 8 + v] = dct[v * 8 + u]`), avoiding a second transpose.
+fn fdct8x8Transposed(block: *const [64]f32) [64]f32 {
+    var rows: [8]Vec8f = undefined;
+    inline for (0..8) |r| {
+        rows[r] = block[r * 8 ..][0..8].*;
     }
-    // Column 1D DCT
+    const pass1 = fdct8ColVec(rows);
+
+    var p1_arr: [8][8]f32 = undefined;
+    inline for (0..8) |r| {
+        p1_arr[r] = pass1[r];
+    }
+    var cols: [8]Vec8f = undefined;
+    inline for (0..8) |c| {
+        var col: [8]f32 = undefined;
+        inline for (0..8) |r| {
+            col[r] = p1_arr[r][c];
+        }
+        cols[c] = col;
+    }
+    const pass2 = fdct8ColVec(cols);
+
     var out: [64]f32 = undefined;
-    for (0..8) |col| {
-        for (0..8) |v| {
-            var sum: f32 = 0.0;
-            for (0..8) |y| {
-                sum += tmp[y * 8 + col] * DCT_COS[v][y];
-            }
-            out[v * 8 + col] = sum;
+    inline for (0..8) |u| {
+        out[u * 8 ..][0..8].* = pass2[u];
+    }
+    return out;
+}
+
+fn fdct8x8(block: *const [64]f32) [64]f32 {
+    const t = fdct8x8Transposed(block);
+    var out: [64]f32 = undefined;
+    for (0..8) |v| {
+        for (0..8) |u| {
+            out[v * 8 + u] = t[u * 8 + v];
         }
     }
     return out;
@@ -197,16 +262,15 @@ fn categoryAndBits(val: i32) struct { cat: u8, bits: u32 } {
 fn encodeBlock(
     bw: *JpegBitWriter,
     block: *const [64]f32,
-    quant: *const [64]u8,
+    inv_quant_zz: *const [64]f32,
     dc_tbl: *const [256]HuffCode,
     ac_tbl: *const [256]HuffCode,
     prev_dc: *i32,
 ) !void {
-    const dct = fdct8x8(block);
+    const dct_t = fdct8x8Transposed(block);
     var zz: [64]i32 = undefined;
     for (0..64) |i| {
-        const q: f32 = @floatFromInt(quant[i]);
-        zz[i] = @intFromFloat(@round(dct[ZIGZAG[i]] / q));
+        zz[i] = @intFromFloat(@round(dct_t[ZIGZAG_T[i]] * inv_quant_zz[i]));
     }
 
     // DC coefficient (differential)
@@ -281,6 +345,7 @@ pub fn encodeBaselineJpeg(allocator: std.mem.Allocator, img: *const RgbImage, qu
 
     var out = std.ArrayList(u8).empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, (img.width * img.height) / 4 + 4096);
 
     // SOI
     try writeMarker(&out, allocator, 0xD8);
@@ -327,12 +392,12 @@ pub fn encodeBaselineJpeg(allocator: std.mem.Allocator, img: *const RgbImage, qu
     try out.append(allocator, 3);
     try out.appendSlice(allocator, &[_]u8{ 1, 0x00, 2, 0x11, 3, 0x11, 0, 63, 0 });
 
-    // Prepare zigzag-indexed quant tables for encodeBlock
-    var luma_q_zz: [64]u8 = undefined;
-    var chroma_q_zz: [64]u8 = undefined;
+    // Prepare zigzag-indexed reciprocal quant tables for encodeBlock
+    var luma_inv_q_zz: [64]f32 = undefined;
+    var chroma_inv_q_zz: [64]f32 = undefined;
     for (0..64) |i| {
-        luma_q_zz[i] = luma_q[ZIGZAG[i]];
-        chroma_q_zz[i] = chroma_q[ZIGZAG[i]];
+        luma_inv_q_zz[i] = 1.0 / @as(f32, @floatFromInt(luma_q[ZIGZAG[i]]));
+        chroma_inv_q_zz[i] = 1.0 / @as(f32, @floatFromInt(chroma_q[ZIGZAG[i]]));
     }
 
     var bw = JpegBitWriter{ .out = &out, .allocator = allocator };
@@ -343,39 +408,65 @@ pub fn encodeBaselineJpeg(allocator: std.mem.Allocator, img: *const RgbImage, qu
     // Encode 16x16 MCUs (4 Y blocks + 1 Cb block + 1 Cr block)
     var mcu_y: usize = 0;
     while (mcu_y < img.height) : (mcu_y += 16) {
+        const y_interior = mcu_y + 16 <= img.height;
         var mcu_x: usize = 0;
         while (mcu_x < img.width) : (mcu_x += 16) {
             var y_blocks: [4][64]f32 = undefined;
             var cb_block: [64]f32 = @splat(0.0);
             var cr_block: [64]f32 = @splat(0.0);
 
-            for (0..16) |dy| {
-                const sy = @min(img.height - 1, mcu_y + dy);
-                const row_off = sy * img.width * 3;
-                for (0..16) |dx| {
-                    const sx = @min(img.width - 1, mcu_x + dx);
-                    const r: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 0]);
-                    const g: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 1]);
-                    const b: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 2]);
+            if (y_interior and mcu_x + 16 <= img.width) {
+                for (0..16) |dy| {
+                    const row_off = (mcu_y + dy) * img.width * 3 + mcu_x * 3;
+                    const y_blk_base = (dy >> 3) << 1;
+                    const y_row_off = (dy & 7) * 8;
+                    const c_row_off = (dy >> 1) * 8;
+                    for (0..16) |dx| {
+                        const px = row_off + dx * 3;
+                        const r: f32 = @floatFromInt(img.pixels[px + 0]);
+                        const g: f32 = @floatFromInt(img.pixels[px + 1]);
+                        const b: f32 = @floatFromInt(img.pixels[px + 2]);
 
-                    const y_val = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
-                    const cb_val = -0.168736 * r - 0.331264 * g + 0.5 * b;
-                    const cr_val = 0.5 * r - 0.418688 * g - 0.081312 * b;
+                        const y_val = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
+                        const cb_val = -0.168736 * r - 0.331264 * g + 0.5 * b;
+                        const cr_val = 0.5 * r - 0.418688 * g - 0.081312 * b;
 
-                    const blk_idx = ((dy >> 3) << 1) | (dx >> 3);
-                    y_blocks[blk_idx][(dy & 7) * 8 + (dx & 7)] = y_val;
+                        y_blocks[y_blk_base | (dx >> 3)][y_row_off + (dx & 7)] = y_val;
 
-                    const c_idx = (dy >> 1) * 8 + (dx >> 1);
-                    cb_block[c_idx] += cb_val * 0.25;
-                    cr_block[c_idx] += cr_val * 0.25;
+                        const c_idx = c_row_off + (dx >> 1);
+                        cb_block[c_idx] += cb_val * 0.25;
+                        cr_block[c_idx] += cr_val * 0.25;
+                    }
+                }
+            } else {
+                for (0..16) |dy| {
+                    const sy = @min(img.height - 1, mcu_y + dy);
+                    const row_off = sy * img.width * 3;
+                    for (0..16) |dx| {
+                        const sx = @min(img.width - 1, mcu_x + dx);
+                        const r: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 0]);
+                        const g: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 1]);
+                        const b: f32 = @floatFromInt(img.pixels[row_off + sx * 3 + 2]);
+
+                        const y_val = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
+                        const cb_val = -0.168736 * r - 0.331264 * g + 0.5 * b;
+                        const cr_val = 0.5 * r - 0.418688 * g - 0.081312 * b;
+
+                        const blk_idx = ((dy >> 3) << 1) | (dx >> 3);
+                        y_blocks[blk_idx][(dy & 7) * 8 + (dx & 7)] = y_val;
+
+                        const c_idx = (dy >> 1) * 8 + (dx >> 1);
+                        cb_block[c_idx] += cb_val * 0.25;
+                        cr_block[c_idx] += cr_val * 0.25;
+                    }
                 }
             }
 
             for (0..4) |b| {
-                try encodeBlock(&bw, &y_blocks[b], &luma_q_zz, &DC_LUMA_TBL, &AC_LUMA_TBL, &prev_dc_y);
+                try encodeBlock(&bw, &y_blocks[b], &luma_inv_q_zz, &DC_LUMA_TBL, &AC_LUMA_TBL, &prev_dc_y);
             }
-            try encodeBlock(&bw, &cb_block, &chroma_q_zz, &DC_CHROMA_TBL, &AC_CHROMA_TBL, &prev_dc_cb);
-            try encodeBlock(&bw, &cr_block, &chroma_q_zz, &DC_CHROMA_TBL, &AC_CHROMA_TBL, &prev_dc_cr);
+            try encodeBlock(&bw, &cb_block, &chroma_inv_q_zz, &DC_CHROMA_TBL, &AC_CHROMA_TBL, &prev_dc_cb);
+            try encodeBlock(&bw, &cr_block, &chroma_inv_q_zz, &DC_CHROMA_TBL, &AC_CHROMA_TBL, &prev_dc_cr);
         }
     }
 
@@ -384,6 +475,36 @@ pub fn encodeBaselineJpeg(allocator: std.mem.Allocator, img: *const RgbImage, qu
     try writeMarker(&out, allocator, 0xD9);
 
     return try out.toOwnedSlice(allocator);
+}
+
+test "fdct8x8 butterfly matches naive DCT_COS reference" {
+    var block: [64]f32 = undefined;
+    for (0..64) |i| {
+        const x: f32 = @floatFromInt(@as(i32, @intCast((i * 37 + 13) % 256)) - 128);
+        block[i] = x;
+    }
+
+    var tmp: [64]f32 = undefined;
+    for (0..8) |row| {
+        for (0..8) |u| {
+            var sum: f32 = 0.0;
+            for (0..8) |x| sum += block[row * 8 + x] * DCT_COS[u][x];
+            tmp[row * 8 + u] = sum;
+        }
+    }
+    var ref: [64]f32 = undefined;
+    for (0..8) |col| {
+        for (0..8) |v| {
+            var sum: f32 = 0.0;
+            for (0..8) |y| sum += tmp[y * 8 + col] * DCT_COS[v][y];
+            ref[v * 8 + col] = sum;
+        }
+    }
+
+    const got = fdct8x8(&block);
+    for (0..64) |i| {
+        try std.testing.expect(@abs(got[i] - ref[i]) < 1e-3);
+    }
 }
 
 test "encodeBaselineJpeg produces valid JFIF SOI/EOI stream" {

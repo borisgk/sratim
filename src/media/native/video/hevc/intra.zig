@@ -1,4 +1,5 @@
 const std = @import("std");
+const common = @import("../common.zig");
 
 /// ITU-T H.265 Table 8-5: intraPredAngle for modes 2..34 (indexed by mode).
 const INTRA_PRED_ANGLE = [35]i32{
@@ -80,10 +81,7 @@ pub fn chromaQp(qpi: i32) i32 {
     return tbl[@intCast(qpi - 30)];
 }
 
-inline fn clipSample(v: i32, bit_depth: u8) u16 {
-    const max_val: i32 = (@as(i32, 1) << @intCast(bit_depth)) - 1;
-    return @intCast(std.math.clamp(v, 0, max_val));
-}
+const clipSample = common.clipSample;
 
 /// Availability callback context for HEVC intra reference sample gathering.
 /// `is_decoded` checks whether the pixel at (px, py) in luma/chroma coordinates is already reconstructed
@@ -288,31 +286,13 @@ pub fn predictIntra(
         var ref: [97]i32 = @splat(mid);
         const ref_origin: usize = n;
         if (is_ver) {
-            for (0..n + 1) |i| ref[ref_origin + i] = top[i];
-            if (angle < 0) {
-                const inv_a = invAngle(mode);
-                const min_idx: isize = (@as(isize, @intCast(n)) * angle) >> 5;
-                if (min_idx < -1) {
-                    var x: isize = min_idx;
-                    while (x <= -1) : (x += 1) {
-                        const src_i: usize = @intCast((x * inv_a + 128) >> 8);
-                        ref[@intCast(@as(isize, @intCast(ref_origin)) + x)] = left[src_i];
-                    }
-                }
-            } else {
-                for (n + 1..n2 + 1) |i| ref[ref_origin + i] = top[i];
-            }
-
+            buildAngularRef(&ref, &top, &left, n, mode, angle);
             for (0..n) |y| {
-                const disp = (@as(i32, @intCast(y + 1)) * angle);
+                const disp = @as(i32, @intCast(y + 1)) * angle;
                 const i_idx: isize = disp >> 5;
                 const i_fact: i32 = disp & 31;
                 for (0..n) |x| {
-                    const r_pos: usize = @intCast(@as(isize, @intCast(ref_origin + x + 1)) + i_idx);
-                    var val: i32 = if (i_fact != 0)
-                        ((32 - i_fact) * ref[r_pos] + i_fact * ref[r_pos + 1] + 16) >> 5
-                    else
-                        ref[r_pos];
+                    var val = sampleAngular(&ref, ref_origin, x, i_idx, i_fact);
                     if (mode == 26 and c_idx == 0 and n < 32 and x == 0) {
                         val = top[1] + ((left[1 + y] - top[0]) >> 1);
                     }
@@ -321,31 +301,13 @@ pub fn predictIntra(
             }
         } else {
             // Horizontal-ish modes (2..17)
-            for (0..n + 1) |i| ref[ref_origin + i] = left[i];
-            if (angle < 0) {
-                const inv_a = invAngle(mode);
-                const min_idx: isize = (@as(isize, @intCast(n)) * angle) >> 5;
-                if (min_idx < -1) {
-                    var y: isize = min_idx;
-                    while (y <= -1) : (y += 1) {
-                        const src_i: usize = @intCast((y * inv_a + 128) >> 8);
-                        ref[@intCast(@as(isize, @intCast(ref_origin)) + y)] = top[src_i];
-                    }
-                }
-            } else {
-                for (n + 1..n2 + 1) |i| ref[ref_origin + i] = left[i];
-            }
-
+            buildAngularRef(&ref, &left, &top, n, mode, angle);
             for (0..n) |x| {
-                const disp = (@as(i32, @intCast(x + 1)) * angle);
+                const disp = @as(i32, @intCast(x + 1)) * angle;
                 const i_idx: isize = disp >> 5;
                 const i_fact: i32 = disp & 31;
                 for (0..n) |y| {
-                    const r_pos: usize = @intCast(@as(isize, @intCast(ref_origin + y + 1)) + i_idx);
-                    var val: i32 = if (i_fact != 0)
-                        ((32 - i_fact) * ref[r_pos] + i_fact * ref[r_pos + 1] + 16) >> 5
-                    else
-                        ref[r_pos];
+                    var val = sampleAngular(&ref, ref_origin, y, i_idx, i_fact);
                     if (mode == 10 and c_idx == 0 and n < 32 and y == 0) {
                         val = left[1] + ((top[1 + x] - left[0]) >> 1);
                     }
@@ -356,10 +318,282 @@ pub fn predictIntra(
     }
 }
 
+inline fn buildAngularRef(
+    ref: *[97]i32,
+    primary: *const [65]i32,
+    secondary: *const [65]i32,
+    n: usize,
+    mode: u8,
+    angle: i32,
+) void {
+    const n2 = n * 2;
+    for (0..n + 1) |i| ref[n + i] = primary[i];
+    if (angle < 0) {
+        const inv_a = invAngle(mode);
+        const min_idx: isize = (@as(isize, @intCast(n)) * angle) >> 5;
+        if (min_idx < -1) {
+            var idx: isize = min_idx;
+            while (idx <= -1) : (idx += 1) {
+                const src_i: usize = @intCast((idx * inv_a + 128) >> 8);
+                ref[@intCast(@as(isize, @intCast(n)) + idx)] = secondary[src_i];
+            }
+        }
+    } else {
+        for (n + 1..n2 + 1) |i| ref[n + i] = primary[i];
+    }
+}
+
+inline fn sampleAngular(
+    ref: *const [97]i32,
+    ref_origin: usize,
+    main_idx: usize,
+    i_idx: isize,
+    i_fact: i32,
+) i32 {
+    const r_pos: usize = @intCast(@as(isize, @intCast(ref_origin + main_idx + 1)) + i_idx);
+    if (i_fact != 0) {
+        return ((32 - i_fact) * ref[r_pos] + i_fact * ref[r_pos + 1] + 16) >> 5;
+    }
+    return ref[r_pos];
+}
+
 /// Dequantizes a `N x N` HEVC transform block, applies 2D inverse transform (4x4 DST for intra luma,
 /// or 4x4/8x8/16x16/32x32 IDCT, or transform skip), and adds the residual to `plane` at (x0, y0).
 pub fn dequantAndInvTransformAdd(
     coeffs: []const i32, // N*N raster-order quantized transform coefficients
+    log2_tb_size: u5,
+    qp: i32,
+    c_idx: u8,
+    bit_depth: u8,
+    transform_skip: bool,
+    transquant_bypass: bool,
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+) void {
+    switch (bit_depth) {
+        8 => dispatchSize(8, coeffs, log2_tb_size, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        10 => dispatchSize(10, coeffs, log2_tb_size, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        else => dequantAndInvTransformAddFallback(coeffs, log2_tb_size, qp, c_idx, bit_depth, transform_skip, transquant_bypass, plane, stride, x0, y0),
+    }
+}
+
+inline fn dispatchSize(
+    comptime bit_depth: u8,
+    coeffs: []const i32,
+    log2_tb_size: u5,
+    qp: i32,
+    c_idx: u8,
+    transform_skip: bool,
+    transquant_bypass: bool,
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+) void {
+    switch (log2_tb_size) {
+        2 => dequantAndInvTransformAddImpl(bit_depth, 4, 2, coeffs, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        3 => dequantAndInvTransformAddImpl(bit_depth, 8, 3, coeffs, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        4 => dequantAndInvTransformAddImpl(bit_depth, 16, 4, coeffs, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        5 => dequantAndInvTransformAddImpl(bit_depth, 32, 5, coeffs, qp, c_idx, transform_skip, transquant_bypass, plane, stride, x0, y0),
+        else => {},
+    }
+}
+
+fn dequantAndInvTransformAddImpl(
+    comptime bit_depth: u8,
+    comptime n: usize,
+    comptime log2_tb_size: u5,
+    coeffs: []const i32,
+    qp: i32,
+    c_idx: u8,
+    transform_skip: bool,
+    transquant_bypass: bool,
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+) void {
+    const nn = n * n;
+
+    if (transquant_bypass) {
+        for (0..n) |y| {
+            for (0..n) |x| {
+                const p_idx = (y0 + y) * stride + (x0 + x);
+                plane[p_idx] = clipSample(@as(i32, plane[p_idx]) + coeffs[y * n + x], bit_depth);
+            }
+        }
+        return;
+    }
+
+    // 1. Dequantize into d[0..nn]
+    var d: [nn]i32 = @splat(0);
+    const q_div6: u6 = @intCast(@divFloor(qp, 6));
+    const q_rem6: usize = @intCast(@mod(qp, 6));
+    const bd_shift: u6 = comptime @as(u6, bit_depth) + @as(u6, log2_tb_size) - 5;
+    const scale: i64 = @as(i64, LEVEL_SCALE[q_rem6]) * 16;
+    const round: i64 = comptime @as(i64, 1) << (bd_shift - 1);
+
+    for (0..nn) |i| {
+        const c = coeffs[i];
+        if (c == 0) continue;
+        const scaled: i64 = ((@as(i64, c) * scale) << q_div6) + round;
+        d[i] = @intCast(std.math.clamp(scaled >> bd_shift, -32768, 32767));
+    }
+
+    // 2. Transform skip path
+    if (transform_skip) {
+        const shift: u5 = comptime 13 - bit_depth;
+        const rnd: i32 = comptime @as(i32, 1) << (shift - 1);
+        for (0..n) |y| {
+            for (0..n) |x| {
+                const res = (d[y * n + x] + rnd) >> shift;
+                const p_idx = (y0 + y) * stride + (x0 + x);
+                plane[p_idx] = clipSample(@as(i32, plane[p_idx]) + res, bit_depth);
+            }
+        }
+        return;
+    }
+
+    // 3. 2D Inverse Transform: Pass 1 = Vertical (columns), Pass 2 = Horizontal (rows)
+    var tmp: [nn]i32 = @splat(0);
+    const shift2: u5 = comptime 20 - bit_depth;
+    const round2: i32 = comptime @as(i32, 1) << (shift2 - 1);
+
+    if (comptime n == 4) {
+        const V4 = @Vector(4, i32);
+        const V4u = @Vector(4, u5);
+        const v_zero: V4 = @splat(0);
+        const v_64: V4 = @splat(64);
+        const v_min: V4 = @splat(-32768);
+        const v_max: V4 = @splat(32767);
+        const v_sh7: V4u = @splat(7);
+        const v_rnd2: V4 = @splat(round2);
+        const v_sh2: V4u = @splat(shift2);
+
+        if (c_idx == 0) {
+            // 4x4 DST (Intra Luma)
+            const c0: V4 = d[0..4].*;
+            const c1: V4 = d[4..8].*;
+            const c2: V4 = d[8..12].*;
+            const c3: V4 = d[12..16].*;
+            inline for (0..4) |row| {
+                const s = c0 * @as(V4, @splat(DST_4[0][row])) +
+                    c1 * @as(V4, @splat(DST_4[1][row])) +
+                    c2 * @as(V4, @splat(DST_4[2][row])) +
+                    c3 * @as(V4, @splat(DST_4[3][row]));
+                tmp[row * 4 ..][0..4].* = std.math.clamp((s + v_64) >> v_sh7, v_min, v_max);
+            }
+            const r0 = V4{ tmp[0], tmp[4], tmp[8], tmp[12] };
+            const r1 = V4{ tmp[1], tmp[5], tmp[9], tmp[13] };
+            const r2 = V4{ tmp[2], tmp[6], tmp[10], tmp[14] };
+            const r3 = V4{ tmp[3], tmp[7], tmp[11], tmp[15] };
+            inline for (0..4) |col| {
+                const s = r0 * @as(V4, @splat(DST_4[0][col])) +
+                    r1 * @as(V4, @splat(DST_4[1][col])) +
+                    r2 * @as(V4, @splat(DST_4[2][col])) +
+                    r3 * @as(V4, @splat(DST_4[3][col]));
+                const res: [4]i32 = (s + v_rnd2) >> v_sh2;
+                inline for (0..4) |row| {
+                    const p_idx = (y0 + row) * stride + (x0 + col);
+                    plane[p_idx] = clipSample(@as(i32, plane[p_idx]) + res[row], bit_depth);
+                }
+            }
+            return;
+        }
+        _ = v_zero;
+    }
+
+    // N x N IDCT (4x4, 8x8, 16x16, 32x32) via even-odd symmetric butterfly using @Vector
+    const V: usize = comptime if (n == 4) 4 else 8;
+    const Vec = @Vector(V, i32);
+    const VecU = @Vector(V, u5);
+    const half_n = comptime n / 2;
+    const freq_step: usize = comptime 32 / n;
+
+    const v_zero: Vec = @splat(0);
+    const v_64: Vec = @splat(64);
+    const v_min: Vec = @splat(-32768);
+    const v_max: Vec = @splat(32767);
+    const v_sh7: VecU = @splat(7);
+    const v_rnd2: Vec = @splat(round2);
+    const v_sh2: VecU = @splat(shift2);
+
+    // Pass 1: Vertical (along columns, V adjacent columns at a time)
+    var col: usize = 0;
+    while (col < n) : (col += V) {
+        var even: [half_n]Vec = @splat(v_zero);
+        var odd: [half_n]Vec = @splat(v_zero);
+        var any_nz = false;
+
+        for (0..n) |k| {
+            const ck: Vec = d[k * n + col ..][0..V].*;
+            if (!@reduce(.Or, ck != v_zero)) continue;
+            any_nz = true;
+            const coeff_row = &IDCT_32[k * freq_step];
+            if ((k & 1) == 0) {
+                inline for (0..half_n) |r| {
+                    even[r] += ck * @as(Vec, @splat(coeff_row[r]));
+                }
+            } else {
+                inline for (0..half_n) |r| {
+                    odd[r] += ck * @as(Vec, @splat(coeff_row[r]));
+                }
+            }
+        }
+        if (!any_nz) continue;
+
+        inline for (0..half_n) |r| {
+            const er = even[r];
+            const or_v = odd[r];
+            tmp[r * n + col ..][0..V].* = std.math.clamp((er + or_v + v_64) >> v_sh7, v_min, v_max);
+            tmp[(n - 1 - r) * n + col ..][0..V].* = std.math.clamp((er - or_v + v_64) >> v_sh7, v_min, v_max);
+        }
+    }
+
+    // Pass 2: Horizontal (along rows, V adjacent rows at a time) + add to prediction
+    var row: usize = 0;
+    while (row < n) : (row += V) {
+        var even: [half_n]Vec = @splat(v_zero);
+        var odd: [half_n]Vec = @splat(v_zero);
+
+        for (0..n) |k| {
+            var tk_arr: [V]i32 = undefined;
+            inline for (0..V) |lane| {
+                tk_arr[lane] = tmp[(row + lane) * n + k];
+            }
+            const tk: Vec = tk_arr;
+            if (!@reduce(.Or, tk != v_zero)) continue;
+            const coeff_row = &IDCT_32[k * freq_step];
+            if ((k & 1) == 0) {
+                inline for (0..half_n) |c| {
+                    even[c] += tk * @as(Vec, @splat(coeff_row[c]));
+                }
+            } else {
+                inline for (0..half_n) |c| {
+                    odd[c] += tk * @as(Vec, @splat(coeff_row[c]));
+                }
+            }
+        }
+
+        inline for (0..half_n) |c| {
+            const ec = even[c];
+            const oc = odd[c];
+            const res_lo: [V]i32 = (ec + oc + v_rnd2) >> v_sh2;
+            const res_hi: [V]i32 = (ec - oc + v_rnd2) >> v_sh2;
+            inline for (0..V) |lane| {
+                const p_lo = (y0 + row + lane) * stride + (x0 + c);
+                plane[p_lo] = clipSample(@as(i32, plane[p_lo]) + res_lo[lane], bit_depth);
+                const p_hi = (y0 + row + lane) * stride + (x0 + (n - 1 - c));
+                plane[p_hi] = clipSample(@as(i32, plane[p_hi]) + res_hi[lane], bit_depth);
+            }
+        }
+    }
+}
+
+fn dequantAndInvTransformAddFallback(
+    coeffs: []const i32,
     log2_tb_size: u5,
     qp: i32,
     c_idx: u8,
@@ -384,8 +618,8 @@ pub fn dequantAndInvTransformAdd(
         return;
     }
 
-    // 1. Dequantize into d[0..nn]
-    var d: [1024]i32 = @splat(0);
+    var d: [1024]i32 = undefined;
+    @memset(d[0..nn], 0);
     const q_div6: u6 = @intCast(@divFloor(qp, 6));
     const q_rem6: usize = @intCast(@mod(qp, 6));
     const bd_shift: u6 = @as(u6, @intCast(bit_depth)) + @as(u6, log2_tb_size) - 5;
@@ -399,7 +633,6 @@ pub fn dequantAndInvTransformAdd(
         d[i] = @intCast(std.math.clamp(scaled >> bd_shift, -32768, 32767));
     }
 
-    // 2. Transform skip path
     if (transform_skip) {
         const shift: u5 = @intCast(13 - bit_depth);
         const rnd: i32 = @as(i32, 1) << (shift - 1);
@@ -413,13 +646,12 @@ pub fn dequantAndInvTransformAdd(
         return;
     }
 
-    // 3. 2D Inverse Transform: Pass 1 = Vertical (columns), Pass 2 = Horizontal (rows)
-    var tmp: [1024]i32 = @splat(0);
+    var tmp: [1024]i32 = undefined;
+    @memset(tmp[0..nn], 0);
     const shift2: u5 = @intCast(20 - bit_depth);
     const round2: i32 = @as(i32, 1) << (shift2 - 1);
 
     if (n == 4 and c_idx == 0) {
-        // 4x4 DST (Intra Luma)
         for (0..4) |col| {
             const c0 = d[0 * 4 + col];
             const c1 = d[1 * 4 + col];
@@ -446,12 +678,8 @@ pub fn dequantAndInvTransformAdd(
             }
         }
     } else {
-        // N x N IDCT (4x4, 8x8, 16x16, 32x32) via Table 8-10 matrix with frequency stride 32/N
         const freq_step: usize = 32 / n;
-
-        // Pass 1: Vertical (along columns)
         for (0..n) |col| {
-            // Skip all-zero columns quickly
             var any_nz = false;
             for (0..n) |k| {
                 if (d[k * n + col] != 0) {
@@ -460,29 +688,22 @@ pub fn dequantAndInvTransformAdd(
                 }
             }
             if (!any_nz) continue;
-
             for (0..n) |row| {
                 var sum: i32 = 0;
                 for (0..n) |k| {
                     const ck = d[k * n + col];
-                    if (ck != 0) {
-                        sum += @as(i32, IDCT_32[k * freq_step][row]) * ck;
-                    }
+                    if (ck != 0) sum += @as(i32, IDCT_32[k * freq_step][row]) * ck;
                 }
                 tmp[row * n + col] = std.math.clamp((sum + 64) >> 7, -32768, 32767);
             }
         }
-
-        // Pass 2: Horizontal (along rows) + add to prediction
         for (0..n) |row| {
             const row_base = row * n;
             for (0..n) |col| {
                 var sum: i32 = 0;
                 for (0..n) |k| {
                     const tk = tmp[row_base + k];
-                    if (tk != 0) {
-                        sum += @as(i32, IDCT_32[k * freq_step][col]) * tk;
-                    }
+                    if (tk != 0) sum += @as(i32, IDCT_32[k * freq_step][col]) * tk;
                 }
                 const res = (sum + round2) >> shift2;
                 const p_idx = (y0 + row) * stride + (x0 + col);

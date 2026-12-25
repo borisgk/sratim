@@ -92,7 +92,7 @@ const Av1Tile = struct {
     }
 
     fn resetTileContexts(self: *Av1Tile) void {
-        self.cdf = cdf_mod.initTileCdfs(self.fh.base_q_idx);
+        cdf_mod.initTileCdfs(&self.cdf, self.fh.base_q_idx);
         self.current_q_index = self.fh.base_q_idx;
         @memset(self.part_l[self.mi_y0..@min(self.mi_y1, self.mi_rows)], 0);
         @memset(self.part_a[self.mi_x0..@min(self.mi_x1, self.mi_cols)], 0);
@@ -467,13 +467,14 @@ const Av1Tile = struct {
 
         const c_tx_size: u5 = if (lossless) 0 else tables.MAX_TX_FOR_BS[bs][1];
         const tinfo_y = tables.TXFM_INFO[tx_size];
-        const cinfo = tables.TXFM_INFO[c_tx_size];
 
         // 11. Interleaved 64x64 sub-block intra prediction + coefficient decoding (matching dav1d read_coef_blocks)
         const eff_y_mode: u8 = if (filter_intra_mode) |fim| tables.FILTER_MODE_TO_YMODE[fim] else ym;
         const pred_uv_mode: u8 = if (uv_mode == intra.CFL_PRED) intra.DC_PRED else uv_mode;
         const c_mi_cols = self.fh.mi_cols >> 1;
         const c_mi_rows = self.fh.mi_rows >> 1;
+        const is_sm_y = (have_top and isSmoothMode(self.y_mode[(by4 - 1) * self.mi_cols + bx4])) or
+            (have_left and isSmoothMode(self.y_mode[by4 * self.mi_cols + bx4 - 1]));
 
         var init_y: usize = 0;
         while (init_y < h4) : (init_y += 16) {
@@ -481,178 +482,49 @@ const Av1Tile = struct {
             var init_x: usize = 0;
             while (init_x < w4) : (init_x += 16) {
                 const sub_w4 = @min(w4, init_x + 16);
-
-                // Luma (plane 0)
-                var yy = init_y;
-                while (yy < sub_h4) : (yy += tinfo_y.h4) {
-                    var xx = init_x;
-                    while (xx < sub_w4) : (xx += tinfo_y.w4) {
-                        const tx4 = bx4 + xx;
-                        const ty4 = by4 + yy;
-                        const avail_t = ty4 > self.mi_y0;
-                        const avail_l = tx4 > self.mi_x0;
-                        const tw_px = tinfo_y.w4 * 4;
-                        const th_px = tinfo_y.h4 * 4;
-                        const top_len: usize = if (avail_t) @min(tw_px, (self.fh.frame_width -| (tx4 * 4))) else 0;
-                        const left_len: usize = if (avail_l) @min(th_px, (self.fh.frame_height -| (ty4 * 4))) else 0;
-                        var tr_len: usize = 0;
-                        if (avail_t) {
-                            var k: usize = 0;
-                            while (k < tinfo_y.w4 and tx4 + tinfo_y.w4 + k < self.mi_x1) : (k += 1) {
-                                if (!self.decoded_y[(ty4 - 1) * self.mi_cols + tx4 + tinfo_y.w4 + k]) break;
-                                tr_len += 4;
-                            }
-                            tr_len = @min(tr_len, self.fh.frame_width -| (tx4 * 4 + tw_px));
-                        }
-                        var bl_len: usize = 0;
-                        if (avail_l) {
-                            var k: usize = 0;
-                            while (k < tinfo_y.h4 and ty4 + tinfo_y.h4 + k < self.mi_y1) : (k += 1) {
-                                if (!self.decoded_y[(ty4 + tinfo_y.h4 + k) * self.mi_cols + tx4 - 1]) break;
-                                bl_len += 4;
-                            }
-                            bl_len = @min(bl_len, self.fh.frame_height -| (ty4 * 4 + th_px));
-                        }
-                        const is_sm_y = (have_top and isSmoothMode(self.y_mode[(by4 - 1) * self.mi_cols + bx4])) or
-                            (have_left and isSmoothMode(self.y_mode[by4 * self.mi_cols + bx4 - 1]));
-
-                        intra.predictIntra(self.y_plane, self.y_stride, tx4 * 4, ty4 * 4, tw_px, th_px, self.sh.bit_depth, .{
-                            .mode = ym,
-                            .angle_delta = angle_delta_y,
-                            .filter_intra_mode = filter_intra_mode,
-                            .enable_intra_edge_filter = self.sh.enable_intra_edge_filter,
-                            .is_sm = is_sm_y,
-                            .has_left = avail_l,
-                            .has_top = avail_t,
-                            .top_len = top_len,
-                            .left_len = left_len,
-                            .tr_len = tr_len,
-                            .bl_len = bl_len,
-                        }, self.fh.mi_cols * 4, self.fh.mi_rows * 4);
-
-                        if (!skip) {
-                            const res = self.decodeCoeffs(0, tx4, ty4, tx_size, bdims[2], bdims[3], eff_y_mode, lossless, qidx);
-                            if (res.eob >= 0) {
-                                transform.dequantAndInvTransformAdd(
-                                    self.coeffs[0 .. @as(usize, @min(tw_px, 32)) * @as(usize, @min(th_px, 32))],
-                                    tx_size,
-                                    res.tx_type,
-                                    @intCast(res.eob + 1),
-                                    @intCast(qidx),
-                                    self.fh.delta_q_y_dc,
-                                    0,
-                                    self.sh.bit_depth,
-                                    self.y_plane,
-                                    self.y_stride,
-                                    tx4 * 4,
-                                    ty4 * 4,
-                                );
-                            }
-                            self.setCoefCtx(0, tx4, ty4, tinfo_y.w4, tinfo_y.h4, res.cf_ctx);
-                        } else {
-                            self.setCoefCtx(0, tx4, ty4, tinfo_y.w4, tinfo_y.h4, 0x40);
-                        }
-                        for (ty4..@min(ty4 + tinfo_y.h4, self.mi_rows)) |dy| {
-                            @memset(self.decoded_y[dy * self.mi_cols + tx4 .. dy * self.mi_cols + @min(tx4 + tinfo_y.w4, self.mi_cols)], true);
-                        }
-                    }
-                }
-
-                // Chroma (U=1, V=2)
-                if (!has_chroma) continue;
-
-                const sub_ch4 = @min(ch4, (init_y + 16) >> 1);
-                const sub_cw4 = @min(cw4, (init_x + 16) >> 1);
-                const c_tile_x0 = self.mi_x0 >> 1;
-                const c_tile_y0 = self.mi_y0 >> 1;
-                const c_tile_x1 = self.mi_x1 >> 1;
-                const c_tile_y1 = self.mi_y1 >> 1;
-                const cx_base = bx4 >> 1;
-                const cy_base = by4 >> 1;
-                const c_frame_w = (self.fh.frame_width + 1) >> 1;
-                const c_frame_h = (self.fh.frame_height + 1) >> 1;
-                const is_sm_uv = (cy_base > c_tile_y0 and isSmoothMode(self.uv_mode_map[(cy_base - 1) * c_mi_cols + cx_base])) or
-                    (cx_base > c_tile_x0 and isSmoothMode(self.uv_mode_map[cy_base * c_mi_cols + cx_base - 1]));
-                const furthest_r = ((cw4 << 1) + tinfo_y.w4 - 1) & ~(tinfo_y.w4 - 1);
-                const furthest_b = ((ch4 << 1) + tinfo_y.h4 - 1) & ~(tinfo_y.h4 - 1);
-                const cfl_w_pad = (cbw4 -| (furthest_r >> 1)) * 4;
-                const cfl_h_pad = (cbh4 -| (furthest_b >> 1)) * 4;
-
-                inline for ([_]struct { plane: u2, buf: []u16, dc_dq: i32, ac_dq: i32, alpha: i32 }{
-                    .{ .plane = 1, .buf = self.u_plane, .dc_dq = self.fh.delta_q_u_dc, .ac_dq = self.fh.delta_q_u_ac, .alpha = cfl_alpha_u },
-                    .{ .plane = 2, .buf = self.v_plane, .dc_dq = self.fh.delta_q_v_dc, .ac_dq = self.fh.delta_q_v_ac, .alpha = cfl_alpha_v },
-                }) |cp| {
-                    var cyy = init_y >> 1;
-                    while (cyy < sub_ch4) : (cyy += cinfo.h4) {
-                        var cxx = init_x >> 1;
-                        while (cxx < sub_cw4) : (cxx += cinfo.w4) {
-                            const cx4 = cx_base + cxx;
-                            const cy4 = cy_base + cyy;
-                            const c_avail_t = cy4 > c_tile_y0;
-                            const c_avail_l = cx4 > c_tile_x0;
-                            const cw_px = cinfo.w4 * 4;
-                            const ch_px = cinfo.h4 * 4;
-                            const c_top_len = if (c_avail_t) @min(cw_px, c_frame_w -| (cx4 * 4)) else 0;
-                            const c_left_len = if (c_avail_l) @min(ch_px, c_frame_h -| (cy4 * 4)) else 0;
-                            var c_tr_len: usize = 0;
-                            if (c_avail_t) {
-                                var k: usize = 0;
-                                while (k < cinfo.w4 and cx4 + cinfo.w4 + k < c_tile_x1) : (k += 1) {
-                                    if (!self.decoded_uv[(cy4 - 1) * c_mi_cols + cx4 + cinfo.w4 + k]) break;
-                                    c_tr_len += 4;
-                                }
-                                c_tr_len = @min(c_tr_len, c_frame_w -| (cx4 * 4 + cw_px));
-                            }
-                            var c_bl_len: usize = 0;
-                            if (c_avail_l) {
-                                var k: usize = 0;
-                                while (k < cinfo.h4 and cy4 + cinfo.h4 + k < c_tile_y1) : (k += 1) {
-                                    if (!self.decoded_uv[(cy4 + cinfo.h4 + k) * c_mi_cols + cx4 - 1]) break;
-                                    c_bl_len += 4;
-                                }
-                                c_bl_len = @min(c_bl_len, c_frame_h -| (cy4 * 4 + ch_px));
-                            }
-
-                            intra.predictIntra(cp.buf, self.c_stride, cx4 * 4, cy4 * 4, cw_px, ch_px, self.sh.bit_depth, .{
-                                .mode = pred_uv_mode,
-                                .angle_delta = angle_delta_uv,
-                                .enable_intra_edge_filter = self.sh.enable_intra_edge_filter,
-                                .is_sm = is_sm_uv,
-                                .has_left = c_avail_l,
-                                .has_top = c_avail_t,
-                                .top_len = c_top_len,
-                                .left_len = c_left_len,
-                                .tr_len = c_tr_len,
-                                .bl_len = c_bl_len,
-                            }, c_mi_cols * 4, c_mi_rows * 4);
-                            if (uv_mode == intra.CFL_PRED and cp.alpha != 0) {
-                                intra.predictCflAdd(self.y_plane, self.y_stride, cp.buf, self.c_stride, cx4 * 4, cy4 * 4, cw_px, ch_px, cfl_w_pad, cfl_h_pad, cp.alpha, self.sh.bit_depth);
-                            }
-
-                            if (!skip) {
-                                const res = self.decodeCoeffs(cp.plane, cx4, cy4, c_tx_size, bdims[2], bdims[3], pred_uv_mode, lossless, qidx);
-                                if (res.eob >= 0) {
-                                    transform.dequantAndInvTransformAdd(
-                                        self.coeffs[0 .. @as(usize, @min(cw_px, 32)) * @as(usize, @min(ch_px, 32))],
-                                        c_tx_size,
-                                        res.tx_type,
-                                        @intCast(res.eob + 1),
-                                        @intCast(qidx),
-                                        cp.dc_dq,
-                                        cp.ac_dq,
-                                        self.sh.bit_depth,
-                                        cp.buf,
-                                        self.c_stride,
-                                        cx4 * 4,
-                                        cy4 * 4,
-                                    );
-                                }
-                                self.setCoefCtx(cp.plane, cx4, cy4, cinfo.w4, cinfo.h4, res.cf_ctx);
-                            } else {
-                                self.setCoefCtx(cp.plane, cx4, cy4, cinfo.w4, cinfo.h4, 0x40);
-                            }
-                        }
-                    }
+                self.decodeLumaSubblock(
+                    bx4,
+                    by4,
+                    init_x,
+                    init_y,
+                    sub_w4,
+                    sub_h4,
+                    tx_size,
+                    bdims[2],
+                    bdims[3],
+                    ym,
+                    eff_y_mode,
+                    angle_delta_y,
+                    filter_intra_mode,
+                    is_sm_y,
+                    skip,
+                    lossless,
+                    qidx,
+                );
+                if (has_chroma) {
+                    self.decodeChromaSubblock(
+                        bx4,
+                        by4,
+                        init_x,
+                        init_y,
+                        cw4,
+                        ch4,
+                        cbw4,
+                        cbh4,
+                        tinfo_y.w4,
+                        tinfo_y.h4,
+                        c_tx_size,
+                        bdims[2],
+                        bdims[3],
+                        uv_mode,
+                        pred_uv_mode,
+                        angle_delta_uv,
+                        cfl_alpha_u,
+                        cfl_alpha_v,
+                        skip,
+                        lossless,
+                        qidx,
+                    );
                 }
             }
         }
@@ -678,6 +550,228 @@ const Av1Tile = struct {
             for (cy_b..cy_end) |cyy| {
                 @memset(self.uv_mode_map[cyy * c_mi_cols + cx_b .. cyy * c_mi_cols + cx_end], uv_mode);
                 @memset(self.decoded_uv[cyy * c_mi_cols + cx_b .. cyy * c_mi_cols + cx_end], true);
+            }
+        }
+    }
+
+    fn computeTopRightLen(
+        decoded: []const bool,
+        map_stride: usize,
+        x4: usize,
+        y4: usize,
+        w4: usize,
+        tile_x1: usize,
+        frame_w: usize,
+    ) usize {
+        var tr_len: usize = 0;
+        var k: usize = 0;
+        while (k < w4 and x4 + w4 + k < tile_x1) : (k += 1) {
+            if (!decoded[(y4 - 1) * map_stride + x4 + w4 + k]) break;
+            tr_len += 4;
+        }
+        return @min(tr_len, frame_w -| (x4 * 4 + w4 * 4));
+    }
+
+    fn computeBottomLeftLen(
+        decoded: []const bool,
+        map_stride: usize,
+        x4: usize,
+        y4: usize,
+        h4: usize,
+        tile_y1: usize,
+        frame_h: usize,
+    ) usize {
+        var bl_len: usize = 0;
+        var k: usize = 0;
+        while (k < h4 and y4 + h4 + k < tile_y1) : (k += 1) {
+            if (!decoded[(y4 + h4 + k) * map_stride + x4 - 1]) break;
+            bl_len += 4;
+        }
+        return @min(bl_len, frame_h -| (y4 * 4 + h4 * 4));
+    }
+
+    fn decodeLumaSubblock(
+        self: *Av1Tile,
+        bx4: usize,
+        by4: usize,
+        init_x: usize,
+        init_y: usize,
+        sub_w4: usize,
+        sub_h4: usize,
+        tx_size: u5,
+        blk_lw: u8,
+        blk_lh: u8,
+        ym: u8,
+        eff_y_mode: u8,
+        angle_delta_y: i8,
+        filter_intra_mode: ?u3,
+        is_sm_y: bool,
+        skip: bool,
+        lossless: bool,
+        qidx: i32,
+    ) void {
+        const tinfo_y = tables.TXFM_INFO[tx_size];
+        const tw_px: usize = @as(usize, tinfo_y.w4) * 4;
+        const th_px: usize = @as(usize, tinfo_y.h4) * 4;
+
+        var yy = init_y;
+        while (yy < sub_h4) : (yy += tinfo_y.h4) {
+            var xx = init_x;
+            while (xx < sub_w4) : (xx += tinfo_y.w4) {
+                const tx4 = bx4 + xx;
+                const ty4 = by4 + yy;
+                const avail_t = ty4 > self.mi_y0;
+                const avail_l = tx4 > self.mi_x0;
+                const top_len: usize = if (avail_t) @min(tw_px, self.fh.frame_width -| (tx4 * 4)) else 0;
+                const left_len: usize = if (avail_l) @min(th_px, self.fh.frame_height -| (ty4 * 4)) else 0;
+                const tr_len = if (avail_t) computeTopRightLen(self.decoded_y, self.mi_cols, tx4, ty4, tinfo_y.w4, self.mi_x1, self.fh.frame_width) else 0;
+                const bl_len = if (avail_l) computeBottomLeftLen(self.decoded_y, self.mi_cols, tx4, ty4, tinfo_y.h4, self.mi_y1, self.fh.frame_height) else 0;
+
+                intra.predictIntra(self.y_plane, self.y_stride, tx4 * 4, ty4 * 4, tw_px, th_px, self.sh.bit_depth, .{
+                    .mode = ym,
+                    .angle_delta = angle_delta_y,
+                    .filter_intra_mode = filter_intra_mode,
+                    .enable_intra_edge_filter = self.sh.enable_intra_edge_filter,
+                    .is_sm = is_sm_y,
+                    .has_left = avail_l,
+                    .has_top = avail_t,
+                    .top_len = top_len,
+                    .left_len = left_len,
+                    .tr_len = tr_len,
+                    .bl_len = bl_len,
+                }, self.fh.mi_cols * 4, self.fh.mi_rows * 4);
+
+                if (!skip) {
+                    const res = self.decodeCoeffs(0, tx4, ty4, tx_size, blk_lw, blk_lh, eff_y_mode, lossless, qidx);
+                    if (res.eob >= 0) {
+                        transform.dequantAndInvTransformAdd(
+                            self.coeffs[0 .. @as(usize, @min(tw_px, 32)) * @as(usize, @min(th_px, 32))],
+                            tx_size,
+                            res.tx_type,
+                            @intCast(res.eob + 1),
+                            @intCast(qidx),
+                            self.fh.delta_q_y_dc,
+                            0,
+                            self.sh.bit_depth,
+                            self.y_plane,
+                            self.y_stride,
+                            tx4 * 4,
+                            ty4 * 4,
+                        );
+                    }
+                    self.setCoefCtx(0, tx4, ty4, tinfo_y.w4, tinfo_y.h4, res.cf_ctx);
+                } else {
+                    self.setCoefCtx(0, tx4, ty4, tinfo_y.w4, tinfo_y.h4, 0x40);
+                }
+                for (ty4..@min(ty4 + tinfo_y.h4, self.mi_rows)) |dy| {
+                    @memset(self.decoded_y[dy * self.mi_cols + tx4 .. dy * self.mi_cols + @min(tx4 + tinfo_y.w4, self.mi_cols)], true);
+                }
+            }
+        }
+    }
+
+    fn decodeChromaSubblock(
+        self: *Av1Tile,
+        bx4: usize,
+        by4: usize,
+        init_x: usize,
+        init_y: usize,
+        cw4: usize,
+        ch4: usize,
+        cbw4: usize,
+        cbh4: usize,
+        y_tx_w4: usize,
+        y_tx_h4: usize,
+        c_tx_size: u5,
+        blk_lw: u8,
+        blk_lh: u8,
+        uv_mode: u8,
+        pred_uv_mode: u8,
+        angle_delta_uv: i8,
+        cfl_alpha_u: i32,
+        cfl_alpha_v: i32,
+        skip: bool,
+        lossless: bool,
+        qidx: i32,
+    ) void {
+        const cinfo = tables.TXFM_INFO[c_tx_size];
+        const cw_px: usize = @as(usize, cinfo.w4) * 4;
+        const ch_px: usize = @as(usize, cinfo.h4) * 4;
+        const c_mi_cols = self.fh.mi_cols >> 1;
+        const c_mi_rows = self.fh.mi_rows >> 1;
+        const sub_ch4 = @min(ch4, (init_y + 16) >> 1);
+        const sub_cw4 = @min(cw4, (init_x + 16) >> 1);
+        const c_tile_x0 = self.mi_x0 >> 1;
+        const c_tile_y0 = self.mi_y0 >> 1;
+        const c_tile_x1 = self.mi_x1 >> 1;
+        const c_tile_y1 = self.mi_y1 >> 1;
+        const cx_base = bx4 >> 1;
+        const cy_base = by4 >> 1;
+        const c_frame_w = (self.fh.frame_width + 1) >> 1;
+        const c_frame_h = (self.fh.frame_height + 1) >> 1;
+        const is_sm_uv = (cy_base > c_tile_y0 and isSmoothMode(self.uv_mode_map[(cy_base - 1) * c_mi_cols + cx_base])) or
+            (cx_base > c_tile_x0 and isSmoothMode(self.uv_mode_map[cy_base * c_mi_cols + cx_base - 1]));
+        const furthest_r = ((cw4 << 1) + y_tx_w4 - 1) & ~(y_tx_w4 - 1);
+        const furthest_b = ((ch4 << 1) + y_tx_h4 - 1) & ~(y_tx_h4 - 1);
+        const cfl_w_pad = (cbw4 -| (furthest_r >> 1)) * 4;
+        const cfl_h_pad = (cbh4 -| (furthest_b >> 1)) * 4;
+
+        inline for ([_]struct { plane: u2, buf: []u16, dc_dq: i32, ac_dq: i32, alpha: i32 }{
+            .{ .plane = 1, .buf = self.u_plane, .dc_dq = self.fh.delta_q_u_dc, .ac_dq = self.fh.delta_q_u_ac, .alpha = cfl_alpha_u },
+            .{ .plane = 2, .buf = self.v_plane, .dc_dq = self.fh.delta_q_v_dc, .ac_dq = self.fh.delta_q_v_ac, .alpha = cfl_alpha_v },
+        }) |cp| {
+            var cyy = init_y >> 1;
+            while (cyy < sub_ch4) : (cyy += cinfo.h4) {
+                var cxx = init_x >> 1;
+                while (cxx < sub_cw4) : (cxx += cinfo.w4) {
+                    const cx4 = cx_base + cxx;
+                    const cy4 = cy_base + cyy;
+                    const c_avail_t = cy4 > c_tile_y0;
+                    const c_avail_l = cx4 > c_tile_x0;
+                    const c_top_len = if (c_avail_t) @min(cw_px, c_frame_w -| (cx4 * 4)) else 0;
+                    const c_left_len = if (c_avail_l) @min(ch_px, c_frame_h -| (cy4 * 4)) else 0;
+                    const c_tr_len = if (c_avail_t) computeTopRightLen(self.decoded_uv, c_mi_cols, cx4, cy4, cinfo.w4, c_tile_x1, c_frame_w) else 0;
+                    const c_bl_len = if (c_avail_l) computeBottomLeftLen(self.decoded_uv, c_mi_cols, cx4, cy4, cinfo.h4, c_tile_y1, c_frame_h) else 0;
+
+                    intra.predictIntra(cp.buf, self.c_stride, cx4 * 4, cy4 * 4, cw_px, ch_px, self.sh.bit_depth, .{
+                        .mode = pred_uv_mode,
+                        .angle_delta = angle_delta_uv,
+                        .enable_intra_edge_filter = self.sh.enable_intra_edge_filter,
+                        .is_sm = is_sm_uv,
+                        .has_left = c_avail_l,
+                        .has_top = c_avail_t,
+                        .top_len = c_top_len,
+                        .left_len = c_left_len,
+                        .tr_len = c_tr_len,
+                        .bl_len = c_bl_len,
+                    }, c_mi_cols * 4, c_mi_rows * 4);
+                    if (uv_mode == intra.CFL_PRED and cp.alpha != 0) {
+                        intra.predictCflAdd(self.y_plane, self.y_stride, cp.buf, self.c_stride, cx4 * 4, cy4 * 4, cw_px, ch_px, cfl_w_pad, cfl_h_pad, cp.alpha, self.sh.bit_depth);
+                    }
+
+                    if (!skip) {
+                        const res = self.decodeCoeffs(cp.plane, cx4, cy4, c_tx_size, blk_lw, blk_lh, pred_uv_mode, lossless, qidx);
+                        if (res.eob >= 0) {
+                            transform.dequantAndInvTransformAdd(
+                                self.coeffs[0 .. @as(usize, @min(cw_px, 32)) * @as(usize, @min(ch_px, 32))],
+                                c_tx_size,
+                                res.tx_type,
+                                @intCast(res.eob + 1),
+                                @intCast(qidx),
+                                cp.dc_dq,
+                                cp.ac_dq,
+                                self.sh.bit_depth,
+                                cp.buf,
+                                self.c_stride,
+                                cx4 * 4,
+                                cy4 * 4,
+                            );
+                        }
+                        self.setCoefCtx(cp.plane, cx4, cy4, cinfo.w4, cinfo.h4, res.cf_ctx);
+                    } else {
+                        self.setCoefCtx(cp.plane, cx4, cy4, cinfo.w4, cinfo.h4, 0x40);
+                    }
+                }
             }
         }
     }
@@ -897,56 +991,20 @@ const Av1Tile = struct {
             var tok: u32 = @intCast(eob_tok + 1);
             var lv_tok: u8 = @intCast(tok * 0x41);
 
-            var ec_col: usize = 0;
-            var ec_row: usize = 0;
-            var lx: usize = 0;
-            var ly: usize = 0;
-            if (tx_class == 0) {
-                const rc = scan2d[eob];
-                ec_col = rc >> log2_ch;
-                ec_row = rc & ch_mask;
-                lx = ec_col;
-                ly = ec_row;
-            } else if (tx_class == 1) {
-                ec_row = eob & ch_mask;
-                ec_col = eob >> log2_ch;
-                lx = ec_row;
-                ly = ec_col;
-            } else {
-                ec_col = eob & cw_mask;
-                ec_row = eob >> log2_cw;
-                lx = ec_col;
-                ly = ec_row;
-            }
+            const ec_eob = scanCoord(tx_class, scan2d, eob, cw_mask, ch_mask, log2_cw, log2_ch);
             if (eob_tok == 2) {
-                const br_c: usize = if (if (tx_class == 0) (lx | ly) > 1 else ly != 0) 14 else 7;
+                const br_c: usize = if (if (tx_class == 0) (ec_eob.lx | ec_eob.ly) > 1 else ec_eob.ly != 0) 14 else 7;
                 tok = self.ec.readHiTok(&hi_cdf[br_c]);
                 lv_tok = @intCast(tok + (3 << 6));
             }
-            self.coeffs[ec_row * cw + ec_col] = @intCast(tok);
-            self.levels[lx * p_stride + ly] = lv_tok;
+            self.coeffs[ec_eob.row * cw + ec_eob.col] = @intCast(tok);
+            self.levels[ec_eob.lx * p_stride + ec_eob.ly] = lv_tok;
 
             // AC coefficients in reverse order: eob-1 down to 1
             var i: usize = eob - 1;
             while (i > 0) : (i -= 1) {
-                if (tx_class == 0) {
-                    const rc = scan2d[i];
-                    ec_col = rc >> log2_ch;
-                    ec_row = rc & ch_mask;
-                    lx = ec_col;
-                    ly = ec_row;
-                } else if (tx_class == 1) {
-                    ec_row = i & ch_mask;
-                    ec_col = i >> log2_ch;
-                    lx = ec_row;
-                    ly = ec_col;
-                } else {
-                    ec_col = i & cw_mask;
-                    ec_row = i >> log2_cw;
-                    lx = ec_col;
-                    ly = ec_row;
-                }
-                const base_idx = lx * p_stride + ly;
+                const c = scanCoord(tx_class, scan2d, i, cw_mask, ch_mask, log2_cw, log2_ch);
+                const base_idx = c.lx * p_stride + c.ly;
                 var mag: u32 = @as(u32, self.levels[base_idx + 1]) + @as(u32, self.levels[base_idx + p_stride]);
                 var hi_mag: u32 = undefined;
                 var lctx: usize = undefined;
@@ -954,12 +1012,12 @@ const Av1Tile = struct {
                     mag += self.levels[base_idx + p_stride + 1];
                     hi_mag = mag;
                     mag += @as(u32, self.levels[base_idx + 2]) + @as(u32, self.levels[base_idx + 2 * p_stride]);
-                    lctx = lo_off[@min(ly, 4)][@min(lx, 4)];
+                    lctx = lo_off[@min(c.ly, 4)][@min(c.lx, 4)];
                 } else {
                     mag += self.levels[base_idx + 2];
                     hi_mag = mag;
                     mag += @as(u32, self.levels[base_idx + 3]) + @as(u32, self.levels[base_idx + 4]);
-                    lctx = if (ly > 1) 10 else ly * 5;
+                    lctx = if (c.ly > 1) 10 else c.ly * 5;
                 }
                 lctx += if (mag > 512) 4 else (mag + 64) >> 7;
 
@@ -967,14 +1025,14 @@ const Av1Tile = struct {
                 var atok: u32 = @intCast(self.ec.readSymbol(lo_cdf, 3));
                 if (atok == 3) {
                     const hm = hi_mag & 63;
-                    const cond = if (tx_class == 0) (lx | ly) > 1 else ly > 0;
+                    const cond = if (tx_class == 0) (c.lx | c.ly) > 1 else c.ly > 0;
                     const hctx: usize = (if (cond) @as(usize, 14) else 7) + (if (hm > 12) 6 else (hm + 1) >> 1);
                     atok = self.ec.readHiTok(&hi_cdf[hctx]);
                     self.levels[base_idx] = @intCast(atok + (3 << 6));
                 } else {
                     self.levels[base_idx] = @intCast(atok * 0x41);
                 }
-                self.coeffs[ec_row * cw + ec_col] = @intCast(atok);
+                self.coeffs[c.row * cw + c.col] = @intCast(atok);
             }
 
             // DC coefficient (pos 0)
@@ -1001,7 +1059,54 @@ const Av1Tile = struct {
             self.coeffs[0] = @intCast(dc_tok);
         }
 
-        // 5. Signs and Golomb tails (matching dav1d recon_tmpl.c:609-735)
+        const cf_ctx = self.decodeCoeffSigns(plane, x4, y4, w4, h4, tx_size, tx_class, chroma, cw, ch, slw, slh, dc_tok, eob);
+        return .{ .eob = @intCast(eob), .tx_type = tx_type, .cf_ctx = cf_ctx };
+    }
+
+    inline fn scanCoord(
+        tx_class: u8,
+        scan2d: []const u16,
+        idx: usize,
+        cw_mask: usize,
+        ch_mask: usize,
+        log2_cw: u4,
+        log2_ch: u4,
+    ) struct { col: usize, row: usize, lx: usize, ly: usize } {
+        if (tx_class == 0) {
+            const rc = scan2d[idx];
+            const col = rc >> log2_ch;
+            const row = rc & ch_mask;
+            return .{ .col = col, .row = row, .lx = col, .ly = row };
+        } else if (tx_class == 1) {
+            const row = idx & ch_mask;
+            const col = idx >> log2_ch;
+            return .{ .col = col, .row = row, .lx = row, .ly = col };
+        } else {
+            const col = idx & cw_mask;
+            const row = idx >> log2_cw;
+            return .{ .col = col, .row = row, .lx = col, .ly = row };
+        }
+    }
+
+    /// Step 5 of `decodeCoeffs`: DC & AC signs, Golomb tails, and `cf_ctx` packing
+    /// (matching dav1d recon_tmpl.c:609-735). AC signs MUST be walked forward (`1..eob`).
+    fn decodeCoeffSigns(
+        self: *Av1Tile,
+        plane: u2,
+        x4: usize,
+        y4: usize,
+        w4: usize,
+        h4: usize,
+        tx_size: u5,
+        tx_class: u8,
+        chroma: usize,
+        cw: usize,
+        ch: usize,
+        slw: u5,
+        slh: u5,
+        dc_tok: u32,
+        eob: usize,
+    ) u8 {
         var cul_level: u32 = 0;
         var dc_sign_level: u8 = 0x40; // neutral
 
@@ -1024,22 +1129,9 @@ const Av1Tile = struct {
             const ch_mask: usize = ch - 1;
             const scan2d = scan_mod.SCANS_2D[tx_size];
 
-            // Walk AC signs FORWARD from scan index 1 up to eob (matching dav1d's prepended linked list in recon_tmpl.c)
             for (1..eob + 1) |i| {
-                var ec_col: usize = 0;
-                var ec_row: usize = 0;
-                if (tx_class == 0) {
-                    const rc = scan2d[i];
-                    ec_col = rc >> log2_ch;
-                    ec_row = rc & ch_mask;
-                } else if (tx_class == 1) {
-                    ec_row = i & ch_mask;
-                    ec_col = i >> log2_ch;
-                } else {
-                    ec_col = i & cw_mask;
-                    ec_row = i >> log2_cw;
-                }
-                const cidx = ec_row * cw + ec_col;
+                const c = scanCoord(tx_class, scan2d, i, cw_mask, ch_mask, log2_cw, log2_ch);
+                const cidx = c.row * cw + c.col;
                 const base = self.coeffs[cidx];
                 if (base == 0) continue;
 
@@ -1053,8 +1145,7 @@ const Av1Tile = struct {
             }
         }
 
-        const cf_ctx: u8 = @as(u8, @intCast(@min(cul_level, 63))) | dc_sign_level;
-        return .{ .eob = @intCast(eob), .tx_type = tx_type, .cf_ctx = cf_ctx };
+        return @as(u8, @intCast(@min(cul_level, 63))) | dc_sign_level;
     }
 };
 

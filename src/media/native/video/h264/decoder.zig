@@ -105,62 +105,7 @@ pub fn decodeIframe(
         }
 
         // Finish parsing slice header
-        _ = try br.readBits(@intCast(sps.log2_max_frame_num)); // frame_num
-        var field_pic_flag = false;
-        if (!sps.frame_mbs_only_flag) {
-            field_pic_flag = (try br.readBit()) != 0;
-            if (field_pic_flag) _ = try br.readBit(); // bottom_field_flag
-        }
-        if (field_pic_flag) return error.UnsupportedInterlaced;
-
-        if (n.nal_unit_type == 5) {
-            _ = try br.readUe(); // idr_pic_id
-        }
-        if (sps.pic_order_cnt_type == 0) {
-            _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
-            if (pps.bottom_field_pic_order_in_frame_present_flag and !field_pic_flag) {
-                _ = try br.readSe();
-            }
-        } else if (sps.pic_order_cnt_type == 1 and !sps.delta_pic_order_always_zero_flag) {
-            _ = try br.readSe();
-            if (pps.bottom_field_pic_order_in_frame_present_flag and !field_pic_flag) {
-                _ = try br.readSe();
-            }
-        }
-        if (pps.redundant_pic_cnt_present_flag) {
-            _ = try br.readUe();
-        }
-
-        // dec_ref_pic_marking()
-        if (n.nal_ref_idc != 0) {
-            if (n.nal_unit_type == 5) {
-                _ = try br.readBit(); // no_output_of_prior_pics_flag
-                _ = try br.readBit(); // long_term_reference_flag
-            } else {
-                const adaptive = (try br.readBit()) != 0;
-                if (adaptive) {
-                    while (true) {
-                        const op = try br.readUe();
-                        if (op == 0) break;
-                        if (op == 1 or op == 3) _ = try br.readUe();
-                        if (op == 2) _ = try br.readUe();
-                        if (op == 3 or op == 6) _ = try br.readUe();
-                        if (op == 4) _ = try br.readUe();
-                    }
-                }
-            }
-        }
-
-        const slice_qp_delta = try br.readSe();
-        const slice_qp: i32 = 26 + pps.pic_init_qp_minus26 + slice_qp_delta;
-
-        if (pps.deblocking_filter_control_present_flag) {
-            const disable_deblock = try br.readUe();
-            if (disable_deblock != 1) {
-                _ = try br.readSe(); // slice_alpha_c0_offset_div2
-                _ = try br.readSe(); // slice_beta_offset_div2
-            }
-        }
+        const slice_qp = try parseSliceHeaderRemainder(sps, pps, n, &br);
 
         try decodeSliceData(
             sps,
@@ -215,6 +160,540 @@ pub fn decodeIframe(
     return frame;
 }
 
+fn parseSliceHeaderRemainder(
+    sps: *const sps_pps.Sps,
+    pps: *const sps_pps.Pps,
+    n: nal.NalUnit,
+    br: *nal.BitReader,
+) !i32 {
+    _ = try br.readBits(@intCast(sps.log2_max_frame_num)); // frame_num
+    var field_pic_flag = false;
+    if (!sps.frame_mbs_only_flag) {
+        field_pic_flag = (try br.readBit()) != 0;
+        if (field_pic_flag) _ = try br.readBit(); // bottom_field_flag
+    }
+    if (field_pic_flag) return error.UnsupportedInterlaced;
+
+    if (n.nal_unit_type == 5) {
+        _ = try br.readUe(); // idr_pic_id
+    }
+    if (sps.pic_order_cnt_type == 0) {
+        _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
+        if (pps.bottom_field_pic_order_in_frame_present_flag and !field_pic_flag) {
+            _ = try br.readSe();
+        }
+    } else if (sps.pic_order_cnt_type == 1 and !sps.delta_pic_order_always_zero_flag) {
+        _ = try br.readSe();
+        if (pps.bottom_field_pic_order_in_frame_present_flag and !field_pic_flag) {
+            _ = try br.readSe();
+        }
+    }
+    if (pps.redundant_pic_cnt_present_flag) {
+        _ = try br.readUe();
+    }
+
+    // dec_ref_pic_marking()
+    if (n.nal_ref_idc != 0) {
+        if (n.nal_unit_type == 5) {
+            _ = try br.readBit(); // no_output_of_prior_pics_flag
+            _ = try br.readBit(); // long_term_reference_flag
+        } else {
+            const adaptive = (try br.readBit()) != 0;
+            if (adaptive) {
+                while (true) {
+                    const op = try br.readUe();
+                    if (op == 0) break;
+                    if (op == 1 or op == 3) _ = try br.readUe();
+                    if (op == 2) _ = try br.readUe();
+                    if (op == 3 or op == 6) _ = try br.readUe();
+                    if (op == 4) _ = try br.readUe();
+                }
+            }
+        }
+    }
+
+    const slice_qp_delta = try br.readSe();
+    const slice_qp: i32 = 26 + pps.pic_init_qp_minus26 + slice_qp_delta;
+
+    if (pps.deblocking_filter_control_present_flag) {
+        const disable_deblock = try br.readUe();
+        if (disable_deblock != 1) {
+            _ = try br.readSe(); // slice_alpha_c0_offset_div2
+            _ = try br.readSe(); // slice_beta_offset_div2
+        }
+    }
+
+    return slice_qp;
+}
+
+const SliceDecoder = struct {
+    sps: *const sps_pps.Sps,
+    pps: *const sps_pps.Pps,
+    rbsp: []const u8,
+    br: *nal.BitReader,
+    cabac: cabac_mod.CabacDecoder,
+    mbs: []MbState,
+    y_plane: []u8,
+    u_plane: []u8,
+    v_plane: []u8,
+    mb_w: usize,
+    mb_h: usize,
+    y_stride: usize,
+    c_stride: usize,
+    slice_id: u16,
+    cur_qp: i32,
+    prev_qp_delta_nonzero: bool = false,
+
+    /// Copies raw I_PCM macroblock samples and returns `true` if end-of-slice was reached.
+    fn decodePcmMb(self: *SliceDecoder, mb_x: usize, mb_y: usize, mb: *MbState) !bool {
+        var pcm_pos: usize = undefined;
+        if (self.pps.entropy_coding_mode_flag) {
+            pcm_pos = self.cabac.pcmBytePos();
+        } else {
+            self.br.byteAlign();
+            pcm_pos = self.br.byteOffset();
+        }
+        if (pcm_pos + 256 + 64 + 64 > self.rbsp.len) return error.EndOfBitstream;
+        for (0..16) |r| {
+            @memcpy(self.y_plane[(mb_y * 16 + r) * self.y_stride + mb_x * 16 ..][0..16], self.rbsp[pcm_pos + r * 16 ..][0..16]);
+        }
+        pcm_pos += 256;
+        for (0..8) |r| {
+            @memcpy(self.u_plane[(mb_y * 8 + r) * self.c_stride + mb_x * 8 ..][0..8], self.rbsp[pcm_pos + r * 8 ..][0..8]);
+        }
+        pcm_pos += 64;
+        for (0..8) |r| {
+            @memcpy(self.v_plane[(mb_y * 8 + r) * self.c_stride + mb_x * 8 ..][0..8], self.rbsp[pcm_pos + r * 8 ..][0..8]);
+        }
+        pcm_pos += 64;
+
+        @memset(&mb.nz_luma, 16);
+        @memset(&mb.nz_cb, 16);
+        @memset(&mb.nz_cr, 16);
+        mb.cbf_luma_dc = true;
+        mb.cbf_cb_dc = true;
+        mb.cbf_cr_dc = true;
+        mb.cbp_luma = 15;
+        mb.cbp_chroma = 2;
+        self.prev_qp_delta_nonzero = false;
+
+        if (self.pps.entropy_coding_mode_flag) {
+            self.cabac.restartAtByte(pcm_pos);
+            return self.cabac.decodeTerminate() == 1;
+        } else {
+            self.br.bit_pos = pcm_pos * 8;
+            return !self.br.moreRbspData();
+        }
+    }
+
+    fn decodeINxNHeader(self: *SliceDecoder, mb: *MbState, left_mb: ?*const MbState, top_mb: ?*const MbState) !void {
+        if (self.pps.transform_8x8_mode_flag) {
+            if (self.pps.entropy_coding_mode_flag) {
+                const l8 = if (left_mb) |l| l.transform_8x8 else false;
+                const t8 = if (top_mb) |t| t.transform_8x8 else false;
+                mb.transform_8x8 = self.cabac.decodeTransform8x8Flag(l8, t8);
+            } else {
+                mb.transform_8x8 = (try self.br.readBit()) != 0;
+            }
+        }
+
+        if (mb.transform_8x8) {
+            // 4 Intra_8x8 modes
+            for (0..4) |b8| {
+                const qx = b8 & 1;
+                const qy = b8 >> 1;
+                const bx = qx * 2;
+                const by = qy * 2;
+                const pred_mode = predictIntraMode(mb, left_mb, top_mb, bx, by);
+                const mode = if (self.pps.entropy_coding_mode_flag)
+                    self.cabac.decodeIntraPredMode(pred_mode)
+                else
+                    try readCavlcIntraMode(self.br, pred_mode);
+                // Fill all 4 4x4 slots in this 8x8 quadrant
+                mb.intra4x4_mode[by * 4 + bx] = mode;
+                mb.intra4x4_mode[by * 4 + bx + 1] = mode;
+                mb.intra4x4_mode[(by + 1) * 4 + bx] = mode;
+                mb.intra4x4_mode[(by + 1) * 4 + bx + 1] = mode;
+            }
+        } else {
+            // 16 Intra_4x4 modes in H.264 sub-block scan order
+            for (0..16) |blk| {
+                const bx = (blk & 1) | ((blk & 4) >> 1);
+                const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
+                const pred_mode = predictIntraMode(mb, left_mb, top_mb, bx, by);
+                const mode = if (self.pps.entropy_coding_mode_flag)
+                    self.cabac.decodeIntraPredMode(pred_mode)
+                else
+                    try readCavlcIntraMode(self.br, pred_mode);
+                mb.intra4x4_mode[by * 4 + bx] = mode;
+            }
+        }
+
+        // intra_chroma_pred_mode
+        if (self.pps.entropy_coding_mode_flag) {
+            const l_nz = if (left_mb) |l| (l.mb_type != 25 and l.intra_chroma_pred_mode != 0) else false;
+            const t_nz = if (top_mb) |t| (t.mb_type != 25 and t.intra_chroma_pred_mode != 0) else false;
+            mb.intra_chroma_pred_mode = self.cabac.decodeIntraChromaPredMode(l_nz, t_nz);
+        } else {
+            const cm = try self.br.readUe();
+            if (cm > 3) return error.InvalidChromaPredMode;
+            mb.intra_chroma_pred_mode = @intCast(cm);
+        }
+
+        // coded_block_pattern
+        if (self.pps.entropy_coding_mode_flag) {
+            var cbp_luma: u4 = 0;
+            for (0..4) |b8| {
+                const qx = b8 & 1;
+                const qy = b8 >> 1;
+                const cond_a: usize = if (qx > 0)
+                    @intFromBool(((cbp_luma >> @intCast(b8 - 1)) & 1) == 0)
+                else if (left_mb) |l|
+                    (if (l.mb_type == 25) 0 else @intFromBool(((l.cbp_luma >> @intCast(qy * 2 + 1)) & 1) == 0))
+                else
+                    0;
+                const cond_b: usize = if (qy > 0)
+                    @intFromBool(((cbp_luma >> @intCast(b8 - 2)) & 1) == 0)
+                else if (top_mb) |t|
+                    (if (t.mb_type == 25) 0 else @intFromBool(((t.cbp_luma >> @intCast(2 + qx)) & 1) == 0))
+                else
+                    0;
+                const bit = self.cabac.decodeDecision(73 + cond_a + 2 * cond_b);
+                if (bit == 1) cbp_luma |= (@as(u4, 1) << @intCast(b8));
+            }
+            mb.cbp_luma = cbp_luma;
+
+            const ca0: usize = if (left_mb) |l| @intFromBool(l.mb_type == 25 or l.cbp_chroma != 0) else 0;
+            const cb0: usize = if (top_mb) |t| @intFromBool(t.mb_type == 25 or t.cbp_chroma != 0) else 0;
+            if (self.cabac.decodeDecision(77 + ca0 + 2 * cb0) == 0) {
+                mb.cbp_chroma = 0;
+            } else {
+                const ca1: usize = if (left_mb) |l| @intFromBool(l.mb_type == 25 or l.cbp_chroma == 2) else 0;
+                const cb1: usize = if (top_mb) |t| @intFromBool(t.mb_type == 25 or t.cbp_chroma == 2) else 0;
+                mb.cbp_chroma = if (self.cabac.decodeDecision(81 + ca1 + 2 * cb1) == 1) 2 else 1;
+            }
+        } else {
+            const cbp_idx = try self.br.readUe();
+            if (cbp_idx >= 48) return error.InvalidCbp;
+            const cbp = CBP_INTRA_TABLE[cbp_idx];
+            mb.cbp_luma = @intCast(cbp & 0x0F);
+            mb.cbp_chroma = @intCast(cbp >> 4);
+        }
+    }
+
+    fn decodeLuma16x16(
+        self: *SliceDecoder,
+        mb: *MbState,
+        left_mb: ?*const MbState,
+        top_mb: ?*const MbState,
+        top_left_avail: bool,
+        mb_px: usize,
+        mb_py: usize,
+        pred_mode: u8,
+    ) !void {
+        intra.predictIntra16x16(
+            self.y_plane,
+            self.y_stride,
+            mb_px,
+            mb_py,
+            pred_mode,
+            left_mb != null,
+            top_mb != null,
+            top_left_avail,
+        );
+
+        // Luma DC 4x4
+        var dc_scan: [16]i32 = @splat(0);
+        if (self.pps.entropy_coding_mode_flag) {
+            const cbf_a = if (left_mb) |l| (if (l.mb_type == 0) false else l.cbf_luma_dc) else true;
+            const cbf_b = if (top_mb) |t| (if (t.mb_type == 0) false else t.cbf_luma_dc) else true;
+            mb.cbf_luma_dc = self.cabac.decodeResidualBlock(0, &dc_scan, 16, cbf_a, cbf_b);
+        } else {
+            const nc = computeNcLuma(mb, left_mb, top_mb, 0, 0);
+            const tc = try cavlc.decodeResidualBlock(self.br, &dc_scan, 16, nc);
+            mb.cbf_luma_dc = tc > 0;
+        }
+
+        var dc_grid: [16]i32 = @splat(0);
+        for (0..16) |k| dc_grid[sps_pps.ZIGZAG_4X4[k]] = dc_scan[k];
+        intra.invHadamard4x4Dequant(&dc_grid, self.cur_qp, self.pps.scaling_list_4x4[0][0]);
+
+        // 16 Luma AC 4x4 blocks
+        for (0..16) |blk| {
+            const bx = (blk & 1) | ((blk & 4) >> 1);
+            const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
+            var ac_coeffs: [16]i32 = @splat(0);
+
+            if (mb.cbp_luma != 0) {
+                var ac_scan: [15]i32 = @splat(0);
+                if (self.pps.entropy_coding_mode_flag) {
+                    const cbf_a = getCabacCbfLuma(mb, left_mb, bx, by, true);
+                    const cbf_b = getCabacCbfLuma(mb, top_mb, bx, by, false);
+                    const nz = self.cabac.decodeResidualBlock(1, &ac_scan, 15, cbf_a, cbf_b);
+                    mb.nz_luma[by * 4 + bx] = @intFromBool(nz);
+                } else {
+                    const nc = computeNcLuma(mb, left_mb, top_mb, bx, by);
+                    mb.nz_luma[by * 4 + bx] = try cavlc.decodeResidualBlock(self.br, &ac_scan, 15, nc);
+                }
+                for (0..15) |k| {
+                    ac_coeffs[sps_pps.ZIGZAG_4X4[k + 1]] = ac_scan[k];
+                }
+            }
+
+            intra.dequantAndInvDct4x4Add(
+                &ac_coeffs,
+                dc_grid[by * 4 + bx],
+                self.cur_qp,
+                &self.pps.scaling_list_4x4[0],
+                self.y_plane,
+                self.y_stride,
+                mb_px + bx * 4,
+                mb_py + by * 4,
+            );
+        }
+    }
+
+    fn decodeLuma8x8(
+        self: *SliceDecoder,
+        mb: *MbState,
+        left_mb: ?*const MbState,
+        top_mb: ?*const MbState,
+        top_right_avail: bool,
+        top_left_avail: bool,
+        mb_px: usize,
+        mb_py: usize,
+    ) !void {
+        for (0..4) |b8| {
+            const qx = b8 & 1;
+            const qy = b8 >> 1;
+            const bx = qx * 2;
+            const by = qy * 2;
+            const avail_l = (qx > 0) or (left_mb != null);
+            const avail_t = (qy > 0) or (top_mb != null);
+            const avail_tr = switch (b8) {
+                0 => top_mb != null,
+                1 => top_right_avail,
+                2 => true,
+                3 => false,
+                else => false,
+            };
+            const avail_tl = if (qx > 0 and qy > 0)
+                true
+            else if (qx > 0)
+                (top_mb != null)
+            else if (qy > 0)
+                (left_mb != null)
+            else
+                top_left_avail;
+
+            intra.predictIntra8x8(
+                self.y_plane,
+                self.y_stride,
+                mb_px + qx * 8,
+                mb_py + qy * 8,
+                mb.intra4x4_mode[by * 4 + bx],
+                avail_l,
+                avail_t,
+                avail_tr,
+                avail_tl,
+            );
+
+            if (((mb.cbp_luma >> @intCast(b8)) & 1) != 0) {
+                var scan8: [64]i32 = @splat(0);
+                if (self.pps.entropy_coding_mode_flag) {
+                    const nz = self.cabac.decodeResidualBlock(5, &scan8, 64, false, false);
+                    const v: u8 = @intFromBool(nz);
+                    mb.nz_luma[by * 4 + bx] = v;
+                    mb.nz_luma[by * 4 + bx + 1] = v;
+                    mb.nz_luma[(by + 1) * 4 + bx] = v;
+                    mb.nz_luma[(by + 1) * 4 + bx + 1] = v;
+                } else {
+                    // CAVLC 8x8: 4 interleaved 4x4 sub-blocks
+                    for (0..4) |sub| {
+                        const sbx = bx + (sub & 1);
+                        const sby = by + (sub >> 1);
+                        const nc = computeNcLuma(mb, left_mb, top_mb, sbx, sby);
+                        var sub_scan: [16]i32 = @splat(0);
+                        mb.nz_luma[sby * 4 + sbx] = try cavlc.decodeResidualBlock(self.br, &sub_scan, 16, nc);
+                        for (0..16) |k| scan8[k * 4 + sub] = sub_scan[k];
+                    }
+                }
+
+                var coeffs8: [64]i32 = @splat(0);
+                for (0..64) |k| coeffs8[sps_pps.ZIGZAG_8X8[k]] = scan8[k];
+                intra.dequantAndInvDct8x8Add(
+                    &coeffs8,
+                    self.cur_qp,
+                    &self.pps.scaling_list_8x8[0],
+                    self.y_plane,
+                    self.y_stride,
+                    mb_px + qx * 8,
+                    mb_py + qy * 8,
+                );
+            }
+        }
+    }
+
+    fn decodeLuma4x4(
+        self: *SliceDecoder,
+        mb: *MbState,
+        left_mb: ?*const MbState,
+        top_mb: ?*const MbState,
+        top_right_avail: bool,
+        top_left_avail: bool,
+        mb_px: usize,
+        mb_py: usize,
+    ) !void {
+        for (0..16) |blk| {
+            const bx = (blk & 1) | ((blk & 4) >> 1);
+            const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
+            const b8 = (by / 2) * 2 + (bx / 2);
+
+            const avail_l = (bx > 0) or (left_mb != null);
+            const avail_t = (by > 0) or (top_mb != null);
+            const avail_tr = switch (blk) {
+                3, 7, 11, 13, 15 => false,
+                5 => top_right_avail,
+                0, 1, 4 => top_mb != null,
+                else => true,
+            };
+            const avail_tl = if (bx > 0 and by > 0)
+                true
+            else if (bx > 0)
+                (top_mb != null)
+            else if (by > 0)
+                (left_mb != null)
+            else
+                top_left_avail;
+
+            intra.predictIntra4x4(
+                self.y_plane,
+                self.y_stride,
+                mb_px + bx * 4,
+                mb_py + by * 4,
+                mb.intra4x4_mode[by * 4 + bx],
+                avail_l,
+                avail_t,
+                avail_tr,
+                avail_tl,
+            );
+
+            if (((mb.cbp_luma >> @intCast(b8)) & 1) != 0) {
+                var scan4: [16]i32 = @splat(0);
+                var has_nz = false;
+                if (self.pps.entropy_coding_mode_flag) {
+                    const cbf_a = getCabacCbfLuma(mb, left_mb, bx, by, true);
+                    const cbf_b = getCabacCbfLuma(mb, top_mb, bx, by, false);
+                    has_nz = self.cabac.decodeResidualBlock(2, &scan4, 16, cbf_a, cbf_b);
+                    mb.nz_luma[by * 4 + bx] = @intFromBool(has_nz);
+                } else {
+                    const nc = computeNcLuma(mb, left_mb, top_mb, bx, by);
+                    const tc = try cavlc.decodeResidualBlock(self.br, &scan4, 16, nc);
+                    mb.nz_luma[by * 4 + bx] = tc;
+                    has_nz = tc > 0;
+                }
+                if (has_nz) {
+                    var coeffs4: [16]i32 = @splat(0);
+                    for (0..16) |k| coeffs4[sps_pps.ZIGZAG_4X4[k]] = scan4[k];
+                    intra.dequantAndInvDct4x4Add(
+                        &coeffs4,
+                        null,
+                        self.cur_qp,
+                        &self.pps.scaling_list_4x4[0],
+                        self.y_plane,
+                        self.y_stride,
+                        mb_px + bx * 4,
+                        mb_py + by * 4,
+                    );
+                }
+            }
+        }
+    }
+
+    fn decodeChroma(
+        self: *SliceDecoder,
+        mb: *MbState,
+        left_mb: ?*const MbState,
+        top_mb: ?*const MbState,
+        top_left_avail: bool,
+        c_px: usize,
+        c_py: usize,
+    ) !void {
+        intra.predictIntraChroma8x8(self.u_plane, self.c_stride, c_px, c_py, mb.intra_chroma_pred_mode, left_mb != null, top_mb != null, top_left_avail);
+        intra.predictIntraChroma8x8(self.v_plane, self.c_stride, c_px, c_py, mb.intra_chroma_pred_mode, left_mb != null, top_mb != null, top_left_avail);
+
+        const qpc_cb = intra.chromaQp(self.cur_qp, self.pps.chroma_qp_index_offset);
+        const qpc_cr = intra.chromaQp(self.cur_qp, self.pps.second_chroma_qp_index_offset);
+
+        var cb_dc: [4]i32 = @splat(0);
+        var cr_dc: [4]i32 = @splat(0);
+        if (mb.cbp_chroma >= 1) {
+            if (self.pps.entropy_coding_mode_flag) {
+                const cbf_a = if (left_mb) |l| l.cbf_cb_dc else true;
+                const cbf_b = if (top_mb) |t| t.cbf_cb_dc else true;
+                mb.cbf_cb_dc = self.cabac.decodeResidualBlock(3, &cb_dc, 4, cbf_a, cbf_b);
+            } else {
+                const tc = try cavlc.decodeResidualBlock(self.br, &cb_dc, 4, -1);
+                mb.cbf_cb_dc = tc > 0;
+            }
+            intra.invHadamard2x2Dequant(&cb_dc, qpc_cb, self.pps.scaling_list_4x4[1][0]);
+
+            if (self.pps.entropy_coding_mode_flag) {
+                const cbf_a = if (left_mb) |l| l.cbf_cr_dc else true;
+                const cbf_b = if (top_mb) |t| t.cbf_cr_dc else true;
+                mb.cbf_cr_dc = self.cabac.decodeResidualBlock(3, &cr_dc, 4, cbf_a, cbf_b);
+            } else {
+                const tc = try cavlc.decodeResidualBlock(self.br, &cr_dc, 4, -1);
+                mb.cbf_cr_dc = tc > 0;
+            }
+            intra.invHadamard2x2Dequant(&cr_dc, qpc_cr, self.pps.scaling_list_4x4[2][0]);
+        }
+
+        for (0..2) |plane_idx| {
+            const c_plane = if (plane_idx == 0) self.u_plane else self.v_plane;
+            const c_dc = if (plane_idx == 0) &cb_dc else &cr_dc;
+            const qpc = if (plane_idx == 0) qpc_cb else qpc_cr;
+            const scale_list = if (plane_idx == 0) &self.pps.scaling_list_4x4[1] else &self.pps.scaling_list_4x4[2];
+
+            for (0..4) |blk| {
+                const bx = blk & 1;
+                const by = blk >> 1;
+                var ac_coeffs: [16]i32 = @splat(0);
+                var has_ac = false;
+
+                if (mb.cbp_chroma == 2) {
+                    var ac_scan: [15]i32 = @splat(0);
+                    if (self.pps.entropy_coding_mode_flag) {
+                        const cbf_a = getCabacCbfChroma(mb, left_mb, plane_idx, bx, by, true);
+                        const cbf_b = getCabacCbfChroma(mb, top_mb, plane_idx, bx, by, false);
+                        has_ac = self.cabac.decodeResidualBlock(4, &ac_scan, 15, cbf_a, cbf_b);
+                        if (plane_idx == 0) mb.nz_cb[blk] = @intFromBool(has_ac) else mb.nz_cr[blk] = @intFromBool(has_ac);
+                    } else {
+                        const nc = computeNcChroma(mb, left_mb, top_mb, plane_idx, bx, by);
+                        const tc = try cavlc.decodeResidualBlock(self.br, &ac_scan, 15, nc);
+                        if (plane_idx == 0) mb.nz_cb[blk] = tc else mb.nz_cr[blk] = tc;
+                        has_ac = tc > 0;
+                    }
+                    for (0..15) |k| ac_coeffs[sps_pps.ZIGZAG_4X4[k + 1]] = ac_scan[k];
+                }
+
+                if (mb.cbp_chroma >= 1 and (c_dc[blk] != 0 or has_ac)) {
+                    intra.dequantAndInvDct4x4Add(
+                        &ac_coeffs,
+                        c_dc[blk],
+                        qpc,
+                        scale_list,
+                        c_plane,
+                        self.c_stride,
+                        c_px + bx * 4,
+                        c_py + by * 4,
+                    );
+                }
+            }
+        }
+    }
+};
+
 fn decodeSliceData(
     sps: *const sps_pps.Sps,
     pps: *const sps_pps.Pps,
@@ -231,8 +710,6 @@ fn decodeSliceData(
     const mb_w = sps.mbWidth();
     const mb_h = sps.mbHeight();
     const total_mbs = mb_w * mb_h;
-    const y_stride = mb_w * 16;
-    const c_stride = mb_w * 8;
 
     var cabac: cabac_mod.CabacDecoder = undefined;
     if (pps.entropy_coding_mode_flag) {
@@ -240,10 +717,25 @@ fn decodeSliceData(
         cabac = try cabac_mod.CabacDecoder.init(rbsp, br.byteOffset(), slice_qp);
     }
 
-    var cur_qp: i32 = slice_qp;
-    var prev_qp_delta_nonzero = false;
-    var mb_idx: usize = first_mb;
+    var dec = SliceDecoder{
+        .sps = sps,
+        .pps = pps,
+        .rbsp = rbsp,
+        .br = br,
+        .cabac = cabac,
+        .mbs = mbs,
+        .y_plane = y_plane,
+        .u_plane = u_plane,
+        .v_plane = v_plane,
+        .mb_w = mb_w,
+        .mb_h = mb_h,
+        .y_stride = mb_w * 16,
+        .c_stride = mb_w * 8,
+        .slice_id = slice_id,
+        .cur_qp = slice_qp,
+    };
 
+    var mb_idx: usize = first_mb;
     while (mb_idx < total_mbs) {
         const mb_x = mb_idx % mb_w;
         const mb_y = mb_idx / mb_w;
@@ -260,7 +752,7 @@ fn decodeSliceData(
         if (pps.entropy_coding_mode_flag) {
             const left_not_inxn = if (left_mb) |l| l.mb_type != 0 else false;
             const top_not_inxn = if (top_mb) |t| t.mb_type != 0 else false;
-            mb.mb_type = cabac.decodeMbTypeI(left_not_inxn, top_not_inxn);
+            mb.mb_type = dec.cabac.decodeMbTypeI(left_not_inxn, top_not_inxn);
         } else {
             const mt = try br.readUe();
             if (mt > 25) return error.InvalidMbType;
@@ -269,44 +761,7 @@ fn decodeSliceData(
 
         // 2. Handle I_PCM (mb_type == 25)
         if (mb.mb_type == 25) {
-            var pcm_pos: usize = undefined;
-            if (pps.entropy_coding_mode_flag) {
-                pcm_pos = cabac.pcmBytePos();
-            } else {
-                br.byteAlign();
-                pcm_pos = br.byteOffset();
-            }
-            if (pcm_pos + 256 + 64 + 64 > rbsp.len) return error.EndOfBitstream;
-            for (0..16) |r| {
-                @memcpy(y_plane[(mb_y * 16 + r) * y_stride + mb_x * 16 ..][0..16], rbsp[pcm_pos + r * 16 ..][0..16]);
-            }
-            pcm_pos += 256;
-            for (0..8) |r| {
-                @memcpy(u_plane[(mb_y * 8 + r) * c_stride + mb_x * 8 ..][0..8], rbsp[pcm_pos + r * 8 ..][0..8]);
-            }
-            pcm_pos += 64;
-            for (0..8) |r| {
-                @memcpy(v_plane[(mb_y * 8 + r) * c_stride + mb_x * 8 ..][0..8], rbsp[pcm_pos + r * 8 ..][0..8]);
-            }
-            pcm_pos += 64;
-
-            @memset(&mb.nz_luma, 16);
-            @memset(&mb.nz_cb, 16);
-            @memset(&mb.nz_cr, 16);
-            mb.cbf_luma_dc = true;
-            mb.cbf_cb_dc = true;
-            mb.cbf_cr_dc = true;
-            mb.cbp_luma = 15;
-            mb.cbp_chroma = 2;
-            prev_qp_delta_nonzero = false;
-
-            if (pps.entropy_coding_mode_flag) {
-                cabac.restartAtByte(pcm_pos);
-                if (cabac.decodeTerminate() == 1) break;
-            } else {
-                br.bit_pos = pcm_pos * 8;
-                if (!br.moreRbspData()) break;
-            }
+            if (try dec.decodePcmMb(mb_x, mb_y, mb)) break;
             mb_idx += 1;
             continue;
         }
@@ -314,100 +769,8 @@ fn decodeSliceData(
         // 3. I_NxN (mb_type == 0) vs I_16x16 (mb_type 1..24)
         var i16_pred_mode: u8 = 0;
         if (mb.mb_type == 0) {
-            if (pps.transform_8x8_mode_flag) {
-                if (pps.entropy_coding_mode_flag) {
-                    const l8 = if (left_mb) |l| l.transform_8x8 else false;
-                    const t8 = if (top_mb) |t| t.transform_8x8 else false;
-                    mb.transform_8x8 = cabac.decodeTransform8x8Flag(l8, t8);
-                } else {
-                    mb.transform_8x8 = (try br.readBit()) != 0;
-                }
-            }
-
-            if (mb.transform_8x8) {
-                // 4 Intra_8x8 modes
-                for (0..4) |b8| {
-                    const qx = b8 & 1;
-                    const qy = b8 >> 1;
-                    const bx = qx * 2;
-                    const by = qy * 2;
-                    const pred_mode = predictIntraMode(mb, left_mb, top_mb, bx, by);
-                    const mode = if (pps.entropy_coding_mode_flag)
-                        cabac.decodeIntraPredMode(pred_mode)
-                    else
-                        try readCavlcIntraMode(br, pred_mode);
-                    // Fill all 4 4x4 slots in this 8x8 quadrant
-                    mb.intra4x4_mode[by * 4 + bx] = mode;
-                    mb.intra4x4_mode[by * 4 + bx + 1] = mode;
-                    mb.intra4x4_mode[(by + 1) * 4 + bx] = mode;
-                    mb.intra4x4_mode[(by + 1) * 4 + bx + 1] = mode;
-                }
-            } else {
-                // 16 Intra_4x4 modes in H.264 sub-block scan order
-                for (0..16) |blk| {
-                    const bx = (blk & 1) | ((blk & 4) >> 1);
-                    const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
-                    const pred_mode = predictIntraMode(mb, left_mb, top_mb, bx, by);
-                    const mode = if (pps.entropy_coding_mode_flag)
-                        cabac.decodeIntraPredMode(pred_mode)
-                    else
-                        try readCavlcIntraMode(br, pred_mode);
-                    mb.intra4x4_mode[by * 4 + bx] = mode;
-                }
-            }
-
-            // intra_chroma_pred_mode
-            if (pps.entropy_coding_mode_flag) {
-                const l_nz = if (left_mb) |l| (l.mb_type != 25 and l.intra_chroma_pred_mode != 0) else false;
-                const t_nz = if (top_mb) |t| (t.mb_type != 25 and t.intra_chroma_pred_mode != 0) else false;
-                mb.intra_chroma_pred_mode = cabac.decodeIntraChromaPredMode(l_nz, t_nz);
-            } else {
-                const cm = try br.readUe();
-                if (cm > 3) return error.InvalidChromaPredMode;
-                mb.intra_chroma_pred_mode = @intCast(cm);
-            }
-
-            // coded_block_pattern
-            if (pps.entropy_coding_mode_flag) {
-                var cbp_luma: u4 = 0;
-                for (0..4) |b8| {
-                    const qx = b8 & 1;
-                    const qy = b8 >> 1;
-                    const cond_a: usize = if (qx > 0)
-                        @intFromBool(((cbp_luma >> @intCast(b8 - 1)) & 1) == 0)
-                    else if (left_mb) |l|
-                        (if (l.mb_type == 25) 0 else @intFromBool(((l.cbp_luma >> @intCast(qy * 2 + 1)) & 1) == 0))
-                    else
-                        0;
-                    const cond_b: usize = if (qy > 0)
-                        @intFromBool(((cbp_luma >> @intCast(b8 - 2)) & 1) == 0)
-                    else if (top_mb) |t|
-                        (if (t.mb_type == 25) 0 else @intFromBool(((t.cbp_luma >> @intCast(2 + qx)) & 1) == 0))
-                    else
-                        0;
-                    const bit = cabac.decodeDecision(73 + cond_a + 2 * cond_b);
-                    if (bit == 1) cbp_luma |= (@as(u4, 1) << @intCast(b8));
-                }
-                mb.cbp_luma = cbp_luma;
-
-                const ca0: usize = if (left_mb) |l| @intFromBool(l.mb_type == 25 or l.cbp_chroma != 0) else 0;
-                const cb0: usize = if (top_mb) |t| @intFromBool(t.mb_type == 25 or t.cbp_chroma != 0) else 0;
-                if (cabac.decodeDecision(77 + ca0 + 2 * cb0) == 0) {
-                    mb.cbp_chroma = 0;
-                } else {
-                    const ca1: usize = if (left_mb) |l| @intFromBool(l.mb_type == 25 or l.cbp_chroma == 2) else 0;
-                    const cb1: usize = if (top_mb) |t| @intFromBool(t.mb_type == 25 or t.cbp_chroma == 2) else 0;
-                    mb.cbp_chroma = if (cabac.decodeDecision(81 + ca1 + 2 * cb1) == 1) 2 else 1;
-                }
-            } else {
-                const cbp_idx = try br.readUe();
-                if (cbp_idx >= 48) return error.InvalidCbp;
-                const cbp = CBP_INTRA_TABLE[cbp_idx];
-                mb.cbp_luma = @intCast(cbp & 0x0F);
-                mb.cbp_chroma = @intCast(cbp >> 4);
-            }
+            try dec.decodeINxNHeader(mb, left_mb, top_mb);
         } else {
-            // I_16x16 (mb_type 1..24)
             const t_idx = mb.mb_type - 1;
             i16_pred_mode = t_idx & 3;
             mb.cbp_chroma = @intCast((t_idx >> 2) % 3);
@@ -416,7 +779,7 @@ fn decodeSliceData(
             if (pps.entropy_coding_mode_flag) {
                 const l_nz = if (left_mb) |l| (l.mb_type != 25 and l.intra_chroma_pred_mode != 0) else false;
                 const t_nz = if (top_mb) |t| (t.mb_type != 25 and t.intra_chroma_pred_mode != 0) else false;
-                mb.intra_chroma_pred_mode = cabac.decodeIntraChromaPredMode(l_nz, t_nz);
+                mb.intra_chroma_pred_mode = dec.cabac.decodeIntraChromaPredMode(l_nz, t_nz);
             } else {
                 const cm = try br.readUe();
                 if (cm > 3) return error.InvalidChromaPredMode;
@@ -428,304 +791,34 @@ fn decodeSliceData(
         const has_residual = (mb.cbp_luma != 0) or (mb.cbp_chroma != 0) or (mb.mb_type >= 1 and mb.mb_type <= 24);
         if (has_residual) {
             const qp_delta = if (pps.entropy_coding_mode_flag)
-                cabac.decodeMbQpDelta(prev_qp_delta_nonzero)
+                dec.cabac.decodeMbQpDelta(dec.prev_qp_delta_nonzero)
             else
                 try br.readSe();
-            cur_qp = @mod(cur_qp + qp_delta + 52, 52);
-            prev_qp_delta_nonzero = (qp_delta != 0);
+            dec.cur_qp = @mod(dec.cur_qp + qp_delta + 52, 52);
+            dec.prev_qp_delta_nonzero = (qp_delta != 0);
         } else {
-            prev_qp_delta_nonzero = false;
+            dec.prev_qp_delta_nonzero = false;
         }
 
         // 5. Decode Luma residual + reconstruct Luma
         const mb_px = mb_x * 16;
         const mb_py = mb_y * 16;
-
         if (mb.mb_type >= 1 and mb.mb_type <= 24) {
-            // Intra_16x16 prediction
-            intra.predictIntra16x16(
-                y_plane,
-                y_stride,
-                mb_px,
-                mb_py,
-                i16_pred_mode,
-                left_mb != null,
-                top_mb != null,
-                top_left_avail,
-            );
-
-            // Luma DC 4x4
-            var dc_scan: [16]i32 = @splat(0);
-            if (pps.entropy_coding_mode_flag) {
-                const cbf_a = if (left_mb) |l| (if (l.mb_type == 0) false else l.cbf_luma_dc) else true;
-                const cbf_b = if (top_mb) |t| (if (t.mb_type == 0) false else t.cbf_luma_dc) else true;
-                mb.cbf_luma_dc = cabac.decodeResidualBlock(0, &dc_scan, 16, cbf_a, cbf_b);
-            } else {
-                const nc = computeNcLuma(mb, left_mb, top_mb, 0, 0);
-                const tc = try cavlc.decodeResidualBlock(br, &dc_scan, 16, nc);
-                mb.cbf_luma_dc = tc > 0;
-            }
-
-            var dc_grid: [16]i32 = @splat(0);
-            for (0..16) |k| dc_grid[sps_pps.ZIGZAG_4X4[k]] = dc_scan[k];
-            intra.invHadamard4x4Dequant(&dc_grid, cur_qp, pps.scaling_list_4x4[0][0]);
-
-            // 16 Luma AC 4x4 blocks
-            for (0..16) |blk| {
-                const bx = (blk & 1) | ((blk & 4) >> 1);
-                const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
-                var ac_coeffs: [16]i32 = @splat(0);
-
-                if (mb.cbp_luma != 0) {
-                    var ac_scan: [15]i32 = @splat(0);
-                    if (pps.entropy_coding_mode_flag) {
-                        const cbf_a = getCabacCbfLuma(mb, left_mb, bx, by, true);
-                        const cbf_b = getCabacCbfLuma(mb, top_mb, bx, by, false);
-                        const nz = cabac.decodeResidualBlock(1, &ac_scan, 15, cbf_a, cbf_b);
-                        mb.nz_luma[by * 4 + bx] = @intFromBool(nz);
-                    } else {
-                        const nc = computeNcLuma(mb, left_mb, top_mb, bx, by);
-                        mb.nz_luma[by * 4 + bx] = try cavlc.decodeResidualBlock(br, &ac_scan, 15, nc);
-                    }
-                    for (0..15) |k| {
-                        ac_coeffs[sps_pps.ZIGZAG_4X4[k + 1]] = ac_scan[k];
-                    }
-                }
-
-                intra.dequantAndInvDct4x4Add(
-                    &ac_coeffs,
-                    dc_grid[by * 4 + bx],
-                    cur_qp,
-                    &pps.scaling_list_4x4[0],
-                    y_plane,
-                    y_stride,
-                    mb_px + bx * 4,
-                    mb_py + by * 4,
-                );
-            }
+            try dec.decodeLuma16x16(mb, left_mb, top_mb, top_left_avail, mb_px, mb_py, i16_pred_mode);
         } else if (mb.transform_8x8) {
-            // Intra_8x8 (4 blocks of 8x8)
-            for (0..4) |b8| {
-                const qx = b8 & 1;
-                const qy = b8 >> 1;
-                const bx = qx * 2;
-                const by = qy * 2;
-                const avail_l = (qx > 0) or (left_mb != null);
-                const avail_t = (qy > 0) or (top_mb != null);
-                const avail_tr = switch (b8) {
-                    0 => top_mb != null,
-                    1 => top_right_avail,
-                    2 => true,
-                    3 => false,
-                    else => false,
-                };
-                const avail_tl = if (qx > 0 and qy > 0)
-                    true
-                else if (qx > 0)
-                    (top_mb != null)
-                else if (qy > 0)
-                    (left_mb != null)
-                else
-                    top_left_avail;
-
-                intra.predictIntra8x8(
-                    y_plane,
-                    y_stride,
-                    mb_px + qx * 8,
-                    mb_py + qy * 8,
-                    mb.intra4x4_mode[by * 4 + bx],
-                    avail_l,
-                    avail_t,
-                    avail_tr,
-                    avail_tl,
-                );
-
-                if (((mb.cbp_luma >> @intCast(b8)) & 1) != 0) {
-                    var scan8: [64]i32 = @splat(0);
-                    if (pps.entropy_coding_mode_flag) {
-                        const nz = cabac.decodeResidualBlock(5, &scan8, 64, false, false);
-                        const v: u8 = @intFromBool(nz);
-                        mb.nz_luma[by * 4 + bx] = v;
-                        mb.nz_luma[by * 4 + bx + 1] = v;
-                        mb.nz_luma[(by + 1) * 4 + bx] = v;
-                        mb.nz_luma[(by + 1) * 4 + bx + 1] = v;
-                    } else {
-                        // CAVLC 8x8: 4 interleaved 4x4 sub-blocks
-                        for (0..4) |sub| {
-                            const sbx = bx + (sub & 1);
-                            const sby = by + (sub >> 1);
-                            const nc = computeNcLuma(mb, left_mb, top_mb, sbx, sby);
-                            var sub_scan: [16]i32 = @splat(0);
-                            mb.nz_luma[sby * 4 + sbx] = try cavlc.decodeResidualBlock(br, &sub_scan, 16, nc);
-                            for (0..16) |k| scan8[k * 4 + sub] = sub_scan[k];
-                        }
-                    }
-
-                    var coeffs8: [64]i32 = @splat(0);
-                    for (0..64) |k| coeffs8[sps_pps.ZIGZAG_8X8[k]] = scan8[k];
-                    intra.dequantAndInvDct8x8Add(
-                        &coeffs8,
-                        cur_qp,
-                        &pps.scaling_list_8x8[0],
-                        y_plane,
-                        y_stride,
-                        mb_px + qx * 8,
-                        mb_py + qy * 8,
-                    );
-                }
-            }
+            try dec.decodeLuma8x8(mb, left_mb, top_mb, top_right_avail, top_left_avail, mb_px, mb_py);
         } else {
-            // Intra_4x4 (16 blocks of 4x4)
-            for (0..16) |blk| {
-                const bx = (blk & 1) | ((blk & 4) >> 1);
-                const by = ((blk & 2) >> 1) | ((blk & 8) >> 2);
-                const b8 = (by / 2) * 2 + (bx / 2);
-
-                const avail_l = (bx > 0) or (left_mb != null);
-                const avail_t = (by > 0) or (top_mb != null);
-                const avail_tr = switch (blk) {
-                    3, 7, 11, 13, 15 => false,
-                    5 => top_right_avail,
-                    0, 1, 4 => top_mb != null,
-                    else => true,
-                };
-                const avail_tl = if (bx > 0 and by > 0)
-                    true
-                else if (bx > 0)
-                    (top_mb != null)
-                else if (by > 0)
-                    (left_mb != null)
-                else
-                    top_left_avail;
-
-                intra.predictIntra4x4(
-                    y_plane,
-                    y_stride,
-                    mb_px + bx * 4,
-                    mb_py + by * 4,
-                    mb.intra4x4_mode[by * 4 + bx],
-                    avail_l,
-                    avail_t,
-                    avail_tr,
-                    avail_tl,
-                );
-
-                if (((mb.cbp_luma >> @intCast(b8)) & 1) != 0) {
-                    var scan4: [16]i32 = @splat(0);
-                    var has_nz = false;
-                    if (pps.entropy_coding_mode_flag) {
-                        const cbf_a = getCabacCbfLuma(mb, left_mb, bx, by, true);
-                        const cbf_b = getCabacCbfLuma(mb, top_mb, bx, by, false);
-                        has_nz = cabac.decodeResidualBlock(2, &scan4, 16, cbf_a, cbf_b);
-                        mb.nz_luma[by * 4 + bx] = @intFromBool(has_nz);
-                    } else {
-                        const nc = computeNcLuma(mb, left_mb, top_mb, bx, by);
-                        const tc = try cavlc.decodeResidualBlock(br, &scan4, 16, nc);
-                        mb.nz_luma[by * 4 + bx] = tc;
-                        has_nz = tc > 0;
-                    }
-                    if (has_nz) {
-                        var coeffs4: [16]i32 = @splat(0);
-                        for (0..16) |k| coeffs4[sps_pps.ZIGZAG_4X4[k]] = scan4[k];
-                        intra.dequantAndInvDct4x4Add(
-                            &coeffs4,
-                            null,
-                            cur_qp,
-                            &pps.scaling_list_4x4[0],
-                            y_plane,
-                            y_stride,
-                            mb_px + bx * 4,
-                            mb_py + by * 4,
-                        );
-                    }
-                }
-            }
+            try dec.decodeLuma4x4(mb, left_mb, top_mb, top_right_avail, top_left_avail, mb_px, mb_py);
         }
 
-        // 6. Decode Chroma residual + reconstruct Chroma (Cb then Cr)
-        const c_px = mb_x * 8;
-        const c_py = mb_y * 8;
-        intra.predictIntraChroma8x8(u_plane, c_stride, c_px, c_py, mb.intra_chroma_pred_mode, left_mb != null, top_mb != null, top_left_avail);
-        intra.predictIntraChroma8x8(v_plane, c_stride, c_px, c_py, mb.intra_chroma_pred_mode, left_mb != null, top_mb != null, top_left_avail);
-
-        const qpc_cb = intra.chromaQp(cur_qp, pps.chroma_qp_index_offset);
-        const qpc_cr = intra.chromaQp(cur_qp, pps.second_chroma_qp_index_offset);
-
-        var cb_dc: [4]i32 = @splat(0);
-        var cr_dc: [4]i32 = @splat(0);
-        if (mb.cbp_chroma >= 1) {
-            // Cb DC
-            if (pps.entropy_coding_mode_flag) {
-                const cbf_a = if (left_mb) |l| l.cbf_cb_dc else true;
-                const cbf_b = if (top_mb) |t| t.cbf_cb_dc else true;
-                mb.cbf_cb_dc = cabac.decodeResidualBlock(3, &cb_dc, 4, cbf_a, cbf_b);
-            } else {
-                const tc = try cavlc.decodeResidualBlock(br, &cb_dc, 4, -1);
-                mb.cbf_cb_dc = tc > 0;
-            }
-            intra.invHadamard2x2Dequant(&cb_dc, qpc_cb, pps.scaling_list_4x4[1][0]);
-
-            // Cr DC
-            if (pps.entropy_coding_mode_flag) {
-                const cbf_a = if (left_mb) |l| l.cbf_cr_dc else true;
-                const cbf_b = if (top_mb) |t| t.cbf_cr_dc else true;
-                mb.cbf_cr_dc = cabac.decodeResidualBlock(3, &cr_dc, 4, cbf_a, cbf_b);
-            } else {
-                const tc = try cavlc.decodeResidualBlock(br, &cr_dc, 4, -1);
-                mb.cbf_cr_dc = tc > 0;
-            }
-            intra.invHadamard2x2Dequant(&cr_dc, qpc_cr, pps.scaling_list_4x4[2][0]);
-        }
-
-        // Chroma AC (Cb then Cr)
-        for (0..2) |plane_idx| {
-            const c_plane = if (plane_idx == 0) u_plane else v_plane;
-            const c_dc = if (plane_idx == 0) &cb_dc else &cr_dc;
-            const qpc = if (plane_idx == 0) qpc_cb else qpc_cr;
-            const scale_list = if (plane_idx == 0) &pps.scaling_list_4x4[1] else &pps.scaling_list_4x4[2];
-
-            for (0..4) |blk| {
-                const bx = blk & 1;
-                const by = blk >> 1;
-                var ac_coeffs: [16]i32 = @splat(0);
-                var has_ac = false;
-
-                if (mb.cbp_chroma == 2) {
-                    var ac_scan: [15]i32 = @splat(0);
-                    if (pps.entropy_coding_mode_flag) {
-                        const cbf_a = getCabacCbfChroma(mb, left_mb, plane_idx, bx, by, true);
-                        const cbf_b = getCabacCbfChroma(mb, top_mb, plane_idx, bx, by, false);
-                        has_ac = cabac.decodeResidualBlock(4, &ac_scan, 15, cbf_a, cbf_b);
-                        if (plane_idx == 0) mb.nz_cb[blk] = @intFromBool(has_ac) else mb.nz_cr[blk] = @intFromBool(has_ac);
-                    } else {
-                        const nc = computeNcChroma(mb, left_mb, top_mb, plane_idx, bx, by);
-                        const tc = try cavlc.decodeResidualBlock(br, &ac_scan, 15, nc);
-                        if (plane_idx == 0) mb.nz_cb[blk] = tc else mb.nz_cr[blk] = tc;
-                        has_ac = tc > 0;
-                    }
-                    for (0..15) |k| ac_coeffs[sps_pps.ZIGZAG_4X4[k + 1]] = ac_scan[k];
-                }
-
-                if (mb.cbp_chroma >= 1 and (c_dc[blk] != 0 or has_ac)) {
-                    intra.dequantAndInvDct4x4Add(
-                        &ac_coeffs,
-                        c_dc[blk],
-                        qpc,
-                        scale_list,
-                        c_plane,
-                        c_stride,
-                        c_px + bx * 4,
-                        c_py + by * 4,
-                    );
-                }
-            }
-        }
+        // 6. Decode Chroma residual + reconstruct Chroma
+        try dec.decodeChroma(mb, left_mb, top_mb, top_left_avail, mb_x * 8, mb_y * 8);
 
         mb_idx += 1;
 
         // 7. End-of-slice check
         if (pps.entropy_coding_mode_flag) {
-            if (cabac.decodeTerminate() == 1) break;
+            if (dec.cabac.decodeTerminate() == 1) break;
         } else {
             if (!br.moreRbspData()) break;
         }

@@ -5,6 +5,9 @@ const h264 = @import("h264/decoder.zig");
 const hevc = @import("hevc/decoder.zig");
 const av1 = @import("av1/decoder.zig");
 const thumbnailer = @import("../thumbnailer.zig");
+const selector = @import("../image/selector.zig");
+const scaler = @import("../image/scaler.zig");
+const jpeg = @import("../image/jpeg_encoder.zig");
 
 const Metrics = struct {
     psnr_y: f64,
@@ -300,4 +303,139 @@ test "Video HEVC Main 10 open-GOP CRA (inline RPS) decodes & thumbnails" {
     const dims = try parseJpegSof0Dimensions(bytes);
     try std.testing.expectEqual(@as(u16, 684), dims.width);
     try std.testing.expectEqual(@as(u16, 1026), dims.height);
+}
+
+test "Video benchmark: H.264 / HEVC / AV1 + image pipeline" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const cwd = std.Io.Dir.cwd();
+
+    std.debug.print("\n=== VIDEO & IMAGE PIPELINE BENCHMARK ===\n", .{});
+
+    // 1. H.264 High decodeIframe
+    {
+        var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_h264_high.mkv", 1);
+        defer sampled.deinit(allocator);
+        const iters: usize = 10;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            var frame = try h264.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+            frame.deinit(allocator);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  H.264 High decodeIframe:     {d:.3} ms/frame\n", .{@as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters))});
+    }
+
+    // 2. HEVC Main 10 decodeIframe
+    var hevc_sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_hevc_main10.mkv", 1);
+    defer hevc_sampled.deinit(allocator);
+    {
+        const iters: usize = 10;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            var frame = try hevc.decodeIframe(allocator, hevc_sampled.extradata, hevc_sampled.packets[0]);
+            frame.deinit(allocator);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  HEVC Main10 decodeIframe:    {d:.3} ms/frame\n", .{@as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters))});
+    }
+
+    // 3. HEVC CRA Main 10 decodeIframe
+    {
+        var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_hevc_cra_main10.mkv", 4);
+        defer sampled.deinit(allocator);
+        const pkt = sampled.packets[sampled.packets.len - 1];
+        const iters: usize = 10;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            var frame = try hevc.decodeIframe(allocator, sampled.extradata, pkt);
+            frame.deinit(allocator);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  HEVC CRA10 decodeIframe:     {d:.3} ms/frame\n", .{@as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters))});
+    }
+
+    // 4. AV1 10-bit (av1_10bit_aac.mkv) decodeIframe
+    {
+        var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/av1_10bit_aac.mkv", 1);
+        defer sampled.deinit(allocator);
+        const iters: usize = 10;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            var frame = try av1.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+            frame.deinit(allocator);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  AV1 10b (aac) decodeIframe:  {d:.3} ms/frame\n", .{@as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters))});
+    }
+
+    // 5. AV1 10-bit (thumb_av1_10bit.mkv) decodeIframe
+    {
+        var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_av1_10bit.mkv", 1);
+        defer sampled.deinit(allocator);
+        const iters: usize = 10;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            var frame = try av1.decodeIframe(allocator, sampled.extradata, sampled.packets[0]);
+            frame.deinit(allocator);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  AV1 10b (thumb) decodeIframe:{d:.3} ms/frame\n", .{@as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters))});
+    }
+
+    // 6-8. Image pipeline: toRgb24, cropAndScale, encodeBaselineJpeg
+    {
+        var frame = try hevc.decodeIframe(allocator, hevc_sampled.extradata, hevc_sampled.packets[0]);
+        defer frame.deinit(allocator);
+
+        const rgb_iters: usize = 10;
+        const t_rgb = std.Io.Timestamp.now(io, .awake);
+        for (0..rgb_iters) |_| {
+            var rgb = try frame.toRgb24(allocator);
+            rgb.deinit(allocator);
+        }
+        const rgb_us = t_rgb.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  YuvFrame.toRgb24 (10x):      {d:.3} ms total\n", .{@as(f64, @floatFromInt(rgb_us)) / 1000.0});
+
+        var rgb_once = try frame.toRgb24(allocator);
+        defer rgb_once.deinit(allocator);
+
+        const img_iters: usize = 5;
+        const t_scale = std.Io.Timestamp.now(io, .awake);
+        for (0..img_iters) |_| {
+            var scaled = try scaler.cropAndScale(allocator, &rgb_once, 684, 1026);
+            scaled.deinit(allocator);
+        }
+        const scale_us = t_scale.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  cropAndScale (320x180->2x):  {d:.3} ms/op\n", .{@as(f64, @floatFromInt(scale_us)) / (1000.0 * @as(f64, img_iters))});
+
+        var scaled_once = try scaler.cropAndScale(allocator, &rgb_once, 684, 1026);
+        defer scaled_once.deinit(allocator);
+
+        const t_jpg = std.Io.Timestamp.now(io, .awake);
+        for (0..img_iters) |_| {
+            const bytes = try jpeg.encodeBaselineJpeg(allocator, &scaled_once, thumbnailer.DEFAULT_JPEG_QUALITY);
+            allocator.free(bytes);
+        }
+        const jpg_us = t_jpg.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  encodeBaselineJpeg (q82):    {d:.3} ms/op\n", .{@as(f64, @floatFromInt(jpg_us)) / (1000.0 * @as(f64, img_iters))});
+    }
+
+    // 9. E2E thumbnailer
+    const e2e_cases = [_]struct { label: []const u8, src: [:0]const u8, dst: []const u8 }{
+        .{ .label = "H.264", .src = "tests/fixtures/thumb_h264_high.mkv", .dst = "tmp/bench_h264.jpg" },
+        .{ .label = "HEVC10", .src = "tests/fixtures/thumb_hevc_main10.mkv", .dst = "tmp/bench_hevc10.jpg" },
+        .{ .label = "AV1_10", .src = "tests/fixtures/thumb_av1_10bit.mkv", .dst = "tmp/bench_av1_10.jpg" },
+    };
+    for (e2e_cases) |c| {
+        defer cwd.deleteFile(io, c.dst) catch {};
+        const iters: usize = 3;
+        const t0 = std.Io.Timestamp.now(io, .awake);
+        for (0..iters) |_| {
+            try thumbnailer.extractThumbnail(io, allocator, c.src, .poster_2_3, c.dst);
+        }
+        const us = t0.durationTo(std.Io.Timestamp.now(io, .awake)).toMicroseconds();
+        std.debug.print("  E2E thumb ({s}):          {d:.3} ms/run\n", .{ c.label, @as(f64, @floatFromInt(us)) / (1000.0 * @as(f64, iters)) });
+    }
+    _ = selector;
 }

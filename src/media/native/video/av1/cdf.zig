@@ -3125,11 +3125,11 @@ pub const CdfContext = struct {
     br_tok: [4][2][21][4]u16,
 };
 
-pub fn initTileCdfs(base_q_idx: u8) CdfContext {
+pub fn initTileCdfs(out: *CdfContext, base_q_idx: u8) void {
     const qcat: usize = @as(usize, @intFromBool(base_q_idx > 20)) +
         @as(usize, @intFromBool(base_q_idx > 60)) +
         @as(usize, @intFromBool(base_q_idx > 120));
-    return .{
+    out.* = .{
         .use_filter_intra = DEFAULT_USE_FILTER_INTRA,
         .filter_intra = DEFAULT_FILTER_INTRA,
         .uv_mode = DEFAULT_UV_MODE,

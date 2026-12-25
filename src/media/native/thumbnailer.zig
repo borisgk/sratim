@@ -33,6 +33,20 @@ pub fn extractThumbnail(
     return extractThumbnailToDir(io, allocator, media_path, aspect, std.Io.Dir.cwd(), out_jpeg_path);
 }
 
+fn decodePacket(
+    allocator: std.mem.Allocator,
+    codec: sampler.VideoCodec,
+    extradata: []const u8,
+    pkt: []const u8,
+) !yuv.YuvFrame {
+    return switch (codec) {
+        .h264 => h264.decodeIframe(allocator, extradata, pkt),
+        .hevc => hevc.decodeIframe(allocator, extradata, pkt),
+        .av1 => av1.decodeIframe(allocator, extradata, pkt),
+        else => error.UnsupportedCodec,
+    };
+}
+
 pub fn extractThumbnailToDir(
     io: std.Io,
     allocator: std.mem.Allocator,
@@ -47,30 +61,40 @@ pub fn extractThumbnailToDir(
     if (sampled.packets.len == 0) return error.NoKeyframesFound;
     if (sampled.codec != .h264 and sampled.codec != .hevc and sampled.codec != .av1) return error.UnsupportedCodec;
 
-    var rgb_candidates = std.ArrayList(yuv.RgbImage).empty;
-    defer {
-        for (rgb_candidates.items) |*img| img.deinit(allocator);
-        rgb_candidates.deinit(allocator);
-    }
+    var winner_rgb: ?yuv.RgbImage = null;
+    defer if (winner_rgb) |*img| img.deinit(allocator);
 
-    for (sampled.packets) |pkt| {
-        var yuv_frame = switch (sampled.codec) {
-            .h264 => h264.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
-            .hevc => hevc.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
-            .av1 => av1.decodeIframe(allocator, sampled.extradata, pkt) catch continue,
-            else => unreachable,
-        };
+    if (sampled.packets.len == 1) {
+        var yuv_frame = decodePacket(allocator, sampled.codec, sampled.extradata, sampled.packets[0]) catch return error.DecodeFailed;
         defer yuv_frame.deinit(allocator);
+        winner_rgb = try yuv_frame.toRgb24(allocator);
+    } else {
+        // Score each candidate directly on YuvFrame (sampling ~160px on long axis) so we avoid
+        // keeping 10 full-resolution RGB24 frames in memory and running 10x full YUV->RGB conversions.
+        var metrics_list = std.ArrayList(selector.FrameMetrics).empty;
+        defer metrics_list.deinit(allocator);
+        var pkt_indices = std.ArrayList(usize).empty;
+        defer pkt_indices.deinit(allocator);
 
-        const rgb = yuv_frame.toRgb24(allocator) catch continue;
-        try rgb_candidates.append(allocator, rgb);
+        for (sampled.packets, 0..) |pkt, pkt_idx| {
+            var yuv_frame = decodePacket(allocator, sampled.codec, sampled.extradata, pkt) catch continue;
+            defer yuv_frame.deinit(allocator);
+
+            const m = selector.analyzeYuvFrame(&yuv_frame);
+            try metrics_list.append(allocator, m);
+            try pkt_indices.append(allocator, pkt_idx);
+        }
+
+        if (metrics_list.items.len == 0) return error.DecodeFailed;
+
+        const best_pos = try selector.selectBestMetricIndex(metrics_list.items);
+        var best_frame = try decodePacket(allocator, sampled.codec, sampled.extradata, sampled.packets[pkt_indices.items[best_pos]]);
+        defer best_frame.deinit(allocator);
+        winner_rgb = try best_frame.toRgb24(allocator);
     }
 
-    if (rgb_candidates.items.len == 0) return error.DecodeFailed;
-
-    const best_idx = try selector.selectBestFrameIndex(allocator, rgb_candidates.items);
     const dims = aspect.dimensions();
-    var scaled = try scaler.cropAndScale(allocator, &rgb_candidates.items[best_idx], dims.width, dims.height);
+    var scaled = try scaler.cropAndScale(allocator, &winner_rgb.?, dims.width, dims.height);
     defer scaled.deinit(allocator);
 
     const jpeg_bytes = try jpeg.encodeBaselineJpeg(allocator, &scaled, DEFAULT_JPEG_QUALITY);

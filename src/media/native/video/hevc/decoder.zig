@@ -1,4 +1,5 @@
 const std = @import("std");
+const common = @import("../common.zig");
 const yuv = @import("../yuv.zig");
 const ps_mod = @import("param_sets.zig");
 const cabac_mod = @import("cabac.zig");
@@ -41,7 +42,8 @@ const SCAN_4X4_VERT = [16]Pos2{
     .{ .x = 3, .y = 0 }, .{ .x = 3, .y = 1 }, .{ .x = 3, .y = 2 }, .{ .x = 3, .y = 3 },
 };
 
-fn buildDiagScan(size: usize, out: []Pos2) void {
+fn comptimeBuildDiagScan(comptime size: usize) [64]Pos2 {
+    var out: [64]Pos2 = @splat(.{ .x = 0, .y = 0 });
     var idx: usize = 0;
     var diag: usize = 0;
     while (diag < 2 * size - 1) : (diag += 1) {
@@ -54,9 +56,11 @@ fn buildDiagScan(size: usize, out: []Pos2) void {
             }
         }
     }
+    return out;
 }
 
-fn buildSubblockScan(cg_size: usize, scan_idx: u8, out: []Pos2) void {
+fn comptimeBuildSubblockScan(comptime cg_size: usize, comptime scan_idx: u8) [64]Pos2 {
+    var out: [64]Pos2 = @splat(.{ .x = 0, .y = 0 });
     if (scan_idx == 1) {
         var idx: usize = 0;
         for (0..cg_size) |y| {
@@ -74,13 +78,55 @@ fn buildSubblockScan(cg_size: usize, scan_idx: u8, out: []Pos2) void {
             }
         }
     } else {
-        buildDiagScan(cg_size, out);
+        out = comptimeBuildDiagScan(cg_size);
     }
+    return out;
 }
 
-fn ceilLog2(v: usize) u5 {
-    if (v <= 1) return 0;
-    return @intCast(64 - @clz(@as(u64, v - 1)));
+/// Comptime-generated forward sub-block scan orders: `[cg_log2][scan_idx][idx] -> Pos2`.
+const CG_SCAN: [4][3][64]Pos2 = blk: {
+    @setEvalBranchQuota(20000);
+    var t: [4][3][64]Pos2 = undefined;
+    for (0..4) |cg_log2| {
+        const cg_size: usize = @as(usize, 1) << @intCast(cg_log2);
+        for (0..3) |sidx| {
+            t[cg_log2][sidx] = comptimeBuildSubblockScan(cg_size, @intCast(sidx));
+        }
+    }
+    break :blk t;
+};
+
+/// Comptime-generated inverse sub-block scan LUT: `[cg_log2][scan_idx][y * cg_size + x] -> idx`.
+const CG_INV_SCAN: [4][3][64]u8 = blk: {
+    var t: [4][3][64]u8 = @splat(@splat(@splat(0)));
+    for (0..4) |cg_log2| {
+        const cg_size: usize = @as(usize, 1) << @intCast(cg_log2);
+        const num = cg_size * cg_size;
+        for (0..3) |sidx| {
+            for (0..num) |i| {
+                const p = CG_SCAN[cg_log2][sidx][i];
+                t[cg_log2][sidx][@as(usize, p.y) * cg_size + @as(usize, p.x)] = @intCast(i);
+            }
+        }
+    }
+    break :blk t;
+};
+
+/// Comptime-generated inverse 4x4 coefficient scan LUT: `[scan_idx][y * 4 + x] -> idx`.
+const COEFF_INV_SCAN: [3][16]u8 = blk: {
+    var t: [3][16]u8 = @splat(@splat(0));
+    const tables = [3]*const [16]Pos2{ &SCAN_4X4_DIAG, &SCAN_4X4_HORIZ, &SCAN_4X4_VERT };
+    for (0..3) |sidx| {
+        for (0..16) |i| {
+            const p = tables[sidx][i];
+            t[sidx][@as(usize, p.y) * 4 + @as(usize, p.x)] = @intCast(i);
+        }
+    }
+    break :blk t;
+};
+
+inline fn ceilLog2(v: usize) u5 {
+    return @intCast(common.ceilLog2(v));
 }
 
 const SliceCtx = struct {
@@ -116,7 +162,6 @@ const SliceCtx = struct {
     qg_x: isize = -1,
     qg_y: isize = -1,
     is_cu_qp_delta_coded: bool = false,
-    qp_y_pred_left: []i32, // per CTB row? Actually per 4x4/min-CB row or grid
     qp_y_grid: []i32, // indexed by (y >> min_cb_log2) * min_cb_w + (x >> min_cb_log2)
 
     // Current tile bounds (in luma pixels)
@@ -337,37 +382,7 @@ const SliceCtx = struct {
             log2_cb_size <= self.sps.log2_max_pcm_cb_size)
         {
             if (self.cabac.decodeTerminate() == 1) {
-                const pcm_byte = self.cabac.alignedBytePosAfterTerminate();
-                var pbr = BitReader.init(self.cabac.data[pcm_byte..]);
-                const luma_bd: u6 = @intCast(self.sps.pcm_bit_depth_luma);
-                const chroma_bd: u6 = @intCast(self.sps.pcm_bit_depth_chroma);
-                const luma_shift: u4 = @intCast(self.sps.bit_depth_luma - self.sps.pcm_bit_depth_luma);
-                const chroma_shift: u4 = @intCast(self.sps.bit_depth_chroma - self.sps.pcm_bit_depth_chroma);
-                for (0..cb_size) |r| {
-                    for (0..cb_size) |c| {
-                        const v = try pbr.readBits(luma_bd);
-                        self.y_plane[(y0 + r) * self.y_stride + (x0 + c)] = @intCast(v << luma_shift);
-                    }
-                }
-                const c_size = cb_size >> 1;
-                for (0..c_size) |r| {
-                    for (0..c_size) |c| {
-                        const v = try pbr.readBits(chroma_bd);
-                        self.u_plane[((y0 >> 1) + r) * self.c_stride + ((x0 >> 1) + c)] = @intCast(v << chroma_shift);
-                    }
-                }
-                for (0..c_size) |r| {
-                    for (0..c_size) |c| {
-                        const v = try pbr.readBits(chroma_bd);
-                        self.v_plane[((y0 >> 1) + r) * self.c_stride + ((x0 >> 1) + c)] = @intCast(v << chroma_shift);
-                    }
-                }
-                pbr.byteAlign();
-                self.cabac.resetEngineAtByte(pcm_byte + pbr.byteOffset());
-                self.setIntraModeY(x0, y0, cb_size, 1); // DC
-                self.markDecodedLuma(x0, y0, cb_size);
-                self.markDecodedChroma(x0 >> 1, y0 >> 1, c_size);
-                self.setQpGrid(x0, y0, cb_size, self.cur_qp_y);
+                try self.decodePcmCodingUnit(x0, y0, cb_size);
                 return;
             }
         }
@@ -429,6 +444,40 @@ const SliceCtx = struct {
             self.qg_pred_qp;
         self.cur_qp_y = qp_to_store;
         self.setQpGrid(x0, y0, cb_size, qp_to_store);
+    }
+
+    fn decodePcmCodingUnit(self: *SliceCtx, x0: usize, y0: usize, cb_size: usize) !void {
+        const pcm_byte = self.cabac.alignedBytePosAfterTerminate();
+        var pbr = BitReader.init(self.cabac.data[pcm_byte..]);
+        const luma_bd: u6 = @intCast(self.sps.pcm_bit_depth_luma);
+        const chroma_bd: u6 = @intCast(self.sps.pcm_bit_depth_chroma);
+        const luma_shift: u4 = @intCast(self.sps.bit_depth_luma - self.sps.pcm_bit_depth_luma);
+        const chroma_shift: u4 = @intCast(self.sps.bit_depth_chroma - self.sps.pcm_bit_depth_chroma);
+        for (0..cb_size) |r| {
+            for (0..cb_size) |c| {
+                const v = try pbr.readBits(luma_bd);
+                self.y_plane[(y0 + r) * self.y_stride + (x0 + c)] = @intCast(v << luma_shift);
+            }
+        }
+        const c_size = cb_size >> 1;
+        for (0..c_size) |r| {
+            for (0..c_size) |c| {
+                const v = try pbr.readBits(chroma_bd);
+                self.u_plane[((y0 >> 1) + r) * self.c_stride + ((x0 >> 1) + c)] = @intCast(v << chroma_shift);
+            }
+        }
+        for (0..c_size) |r| {
+            for (0..c_size) |c| {
+                const v = try pbr.readBits(chroma_bd);
+                self.v_plane[((y0 >> 1) + r) * self.c_stride + ((x0 >> 1) + c)] = @intCast(v << chroma_shift);
+            }
+        }
+        pbr.byteAlign();
+        self.cabac.resetEngineAtByte(pcm_byte + pbr.byteOffset());
+        self.setIntraModeY(x0, y0, cb_size, 1); // DC
+        self.markDecodedLuma(x0, y0, cb_size);
+        self.markDecodedChroma(x0 >> 1, y0 >> 1, c_size);
+        self.setQpGrid(x0, y0, cb_size, self.cur_qp_y);
     }
 
     fn decodeTransformTree(
@@ -522,7 +571,7 @@ const SliceCtx = struct {
                 &avail_y,
             );
             if (cbf_luma) {
-                var coeffs: [1024]i32 = @splat(0);
+                var coeffs: [1024]i32 = undefined;
                 const tskip = self.decodeResidualCoding(log2_tb_size, 0, luma_mode, transquant_bypass, &coeffs);
                 intra.dequantAndInvTransformAdd(
                     coeffs[0 .. tb_size * tb_size],
@@ -567,14 +616,14 @@ const SliceCtx = struct {
 
                 intra.predictIntra(self.u_plane, self.c_stride, cx0, cy0, c_log2, chroma_mode, 1, self.sps.bit_depth_chroma, self.sps.strong_intra_smoothing_enabled_flag, &avail_c);
                 if (cbf_cb) {
-                    var coeffs: [1024]i32 = @splat(0);
+                    var coeffs: [1024]i32 = undefined;
                     const tskip = self.decodeResidualCoding(c_log2, 1, chroma_mode, transquant_bypass, &coeffs);
                     intra.dequantAndInvTransformAdd(coeffs[0 .. c_size * c_size], c_log2, qp_cb, 1, self.sps.bit_depth_chroma, tskip, transquant_bypass, self.u_plane, self.c_stride, cx0, cy0);
                 }
 
                 intra.predictIntra(self.v_plane, self.c_stride, cx0, cy0, c_log2, chroma_mode, 2, self.sps.bit_depth_chroma, self.sps.strong_intra_smoothing_enabled_flag, &avail_c);
                 if (cbf_cr) {
-                    var coeffs: [1024]i32 = @splat(0);
+                    var coeffs: [1024]i32 = undefined;
                     const tskip = self.decodeResidualCoding(c_log2, 2, chroma_mode, transquant_bypass, &coeffs);
                     intra.dequantAndInvTransformAdd(coeffs[0 .. c_size * c_size], c_log2, qp_cr, 2, self.sps.bit_depth_chroma, tskip, transquant_bypass, self.v_plane, self.c_stride, cx0, cy0);
                 }
@@ -617,10 +666,9 @@ const SliceCtx = struct {
         var last_y = self.cabac.decodeLastSigSuffix(last_y_prefix);
         if (scan_idx == 2) std.mem.swap(usize, &last_x, &last_y);
 
+        const cg_log2: usize = log2_tb_size - 2; // 0..3
         const cg_size: usize = n >> 2; // 1, 2, 4, or 8
-        const num_cgs = cg_size * cg_size;
-        var cg_scan: [64]Pos2 = undefined;
-        buildSubblockScan(cg_size, scan_idx, cg_scan[0..num_cgs]);
+        const cg_scan: *const [64]Pos2 = &CG_SCAN[cg_log2][scan_idx];
 
         const coeff_scan: *const [16]Pos2 = switch (scan_idx) {
             1 => &SCAN_4X4_HORIZ,
@@ -628,29 +676,16 @@ const SliceCtx = struct {
             else => &SCAN_4X4_DIAG,
         };
 
-        // Find last_sub_block_idx and last_scan_pos
+        // O(1) reverse lookup via comptime inverse scan tables
         const last_cg_x = last_x >> 2;
         const last_cg_y = last_y >> 2;
-        var last_sub_block: usize = 0;
-        for (0..num_cgs) |i| {
-            if (cg_scan[i].x == last_cg_x and cg_scan[i].y == last_cg_y) {
-                last_sub_block = i;
-                break;
-            }
-        }
+        const last_sub_block: usize = CG_INV_SCAN[cg_log2][scan_idx][last_cg_y * cg_size + last_cg_x];
         const last_in_x = last_x & 3;
         const last_in_y = last_y & 3;
-        var last_scan_pos: usize = 0;
-        for (0..16) |i| {
-            if (coeff_scan[i].x == last_in_x and coeff_scan[i].y == last_in_y) {
-                last_scan_pos = i;
-                break;
-            }
-        }
+        const last_scan_pos: usize = COEFF_INV_SCAN[scan_idx][last_in_y * 4 + last_in_x];
 
         var coded_cg: [8][8]u1 = @splat(@splat(0));
         var last_greater1_ctx: usize = 1;
-        var last_ctx_set: usize = 0;
         var first_sb = true;
 
         var sb_i: isize = @intCast(last_sub_block);
@@ -673,133 +708,172 @@ const SliceCtx = struct {
                 coded_cg[y_s][x_s] = 1;
             }
 
-            // 1. Decode sig_coeff_flag for this 4x4 sub-block
-            const start_pos: usize = if (sub_idx == last_sub_block) last_scan_pos else 15;
-            var sig_flags: [16]u1 = @splat(0);
-            if (sub_idx == last_sub_block) sig_flags[last_scan_pos] = 1;
-
-            const prev_csbf: u2 = right_cg | (below_cg << 1);
-            var n_i: isize = @as(isize, @intCast(start_pos)) - (if (sub_idx == last_sub_block) @as(isize, 1) else 0);
-            while (n_i >= 0) : (n_i -= 1) {
-                const pos: usize = @intCast(n_i);
-                if (pos == 0 and infer_dc_sig) {
-                    sig_flags[0] = 1;
-                    break;
-                }
-                const x_in: usize = coeff_scan[pos].x;
-                const y_in: usize = coeff_scan[pos].y;
-                const x_c = (x_s << 2) + x_in;
-                const y_c = (y_s << 2) + y_in;
-
-                const sig_ctx = deriveSigCoeffCtx(log2_tb_size, c_idx, scan_idx, x_s, y_s, x_in, y_in, x_c, y_c, prev_csbf);
-                const sf = self.cabac.decodeDecision(cabac_mod.CTX_SIG_COEFF + sig_ctx);
-                sig_flags[pos] = sf;
-                if (sf == 1) infer_dc_sig = false;
-            }
-
-            // 2. Determine ctxSet for greater1 / greater2
-            var ctx_set: usize = if (sub_idx > 0 and c_idx == 0) 2 else 0;
-            if (!first_sb and last_greater1_ctx == 0) ctx_set += 1;
-            first_sb = false;
-            last_ctx_set = ctx_set;
-            const ctx_set_full = ctx_set + (if (c_idx == 0) @as(usize, 0) else 4);
-
-            // 3. Decode coeff_abs_level_greater1_flag (up to 8 sig coeffs)
-            var greater1_ctx: usize = 1;
-            var num_gt1_coded: usize = 0;
-            var first_gt1_pos: isize = -1;
-            var gt1_flags: [16]u1 = @splat(0);
-            var first_sig_pos: usize = 16;
-            var last_sig_in_sb: isize = -1;
-
-            var p_i: isize = @intCast(start_pos);
-            while (p_i >= 0) : (p_i -= 1) {
-                const pos: usize = @intCast(p_i);
-                if (sig_flags[pos] == 0) continue;
-                if (last_sig_in_sb < 0) last_sig_in_sb = @intCast(pos);
-                first_sig_pos = pos;
-                if (num_gt1_coded < 8) {
-                    const g1 = self.cabac.decodeDecision(cabac_mod.CTX_GT1 + ctx_set_full * 4 + greater1_ctx);
-                    gt1_flags[pos] = g1;
-                    num_gt1_coded += 1;
-                    if (g1 == 1) {
-                        if (first_gt1_pos < 0) first_gt1_pos = @intCast(pos);
-                        greater1_ctx = 0;
-                    } else if (greater1_ctx > 0 and greater1_ctx < 3) {
-                        greater1_ctx += 1;
-                    }
-                }
-            }
-            last_greater1_ctx = greater1_ctx;
-
-            // 4. Decode coeff_abs_level_greater2_flag (for first_gt1_pos only)
-            var gt2_flag: u1 = 0;
-            if (first_gt1_pos >= 0) {
-                gt2_flag = self.cabac.decodeDecision(cabac_mod.CTX_GT2 + ctx_set_full);
-            }
-
-            // 5. Sign data hiding check
-            const sign_hidden = self.pps.sign_data_hiding_enabled_flag and !transquant_bypass and
-                (last_sig_in_sb - @as(isize, @intCast(first_sig_pos)) > 3);
-
-            // 6. Decode coeff_sign_flag
-            var signs: [16]u1 = @splat(0);
-            p_i = @intCast(start_pos);
-            while (p_i >= 0) : (p_i -= 1) {
-                const pos: usize = @intCast(p_i);
-                if (sig_flags[pos] == 0) continue;
-                if (sign_hidden and pos == first_sig_pos) continue;
-                signs[pos] = self.cabac.decodeBypass();
-            }
-
-            // 7. Decode coeff_abs_level_remaining & reconstruct levels
-            var rice_param: u5 = 0;
-            var sum_abs: u32 = 0;
-            var gt1_seen: usize = 0;
-            p_i = @intCast(start_pos);
-            while (p_i >= 0) : (p_i -= 1) {
-                const pos: usize = @intCast(p_i);
-                if (sig_flags[pos] == 0) continue;
-
-                var base_level: u32 = 1;
-                var has_rem = false;
-                if (gt1_seen < 8) {
-                    gt1_seen += 1;
-                    if (gt1_flags[pos] == 1) {
-                        base_level += 1;
-                        if (@as(isize, @intCast(pos)) == first_gt1_pos) {
-                            if (gt2_flag == 1) {
-                                base_level += 1;
-                                has_rem = true;
-                            }
-                        } else {
-                            has_rem = true;
-                        }
-                    }
-                } else {
-                    has_rem = true;
-                }
-
-                var abs_level: u32 = base_level;
-                if (has_rem) {
-                    const rem = self.cabac.decodeCoeffAbsLevelRemaining(rice_param);
-                    abs_level += rem;
-                    if (abs_level > (@as(u32, 3) << rice_param) and rice_param < 4) {
-                        rice_param += 1;
-                    }
-                }
-
-                sum_abs +%= abs_level;
-                const sign: u1 = if (sign_hidden and pos == first_sig_pos) @intCast(sum_abs & 1) else signs[pos];
-                const signed_level: i32 = if (sign == 1) -@as(i32, @intCast(abs_level)) else @as(i32, @intCast(abs_level));
-
-                const x_c = (x_s << 2) + coeff_scan[pos].x;
-                const y_c = (y_s << 2) + coeff_scan[pos].y;
-                coeffs[y_c * n + x_c] = signed_level;
-            }
+            self.decodeSubblockCoeffs(
+                log2_tb_size,
+                n,
+                c_idx,
+                scan_idx,
+                transquant_bypass,
+                coeff_scan,
+                sub_idx,
+                last_sub_block,
+                last_scan_pos,
+                x_s,
+                y_s,
+                right_cg | (below_cg << 1),
+                infer_dc_sig,
+                &last_greater1_ctx,
+                &first_sb,
+                coeffs,
+            );
         }
 
         return transform_skip;
+    }
+
+    fn decodeSubblockCoeffs(
+        self: *SliceCtx,
+        log2_tb_size: u5,
+        n: usize,
+        c_idx: u8,
+        scan_idx: u8,
+        transquant_bypass: bool,
+        coeff_scan: *const [16]Pos2,
+        sub_idx: usize,
+        last_sub_block: usize,
+        last_scan_pos: usize,
+        x_s: usize,
+        y_s: usize,
+        prev_csbf: u2,
+        infer_dc_sig_init: bool,
+        last_greater1_ctx: *usize,
+        first_sb: *bool,
+        coeffs: *[1024]i32,
+    ) void {
+        var infer_dc_sig = infer_dc_sig_init;
+
+        // 1. Decode sig_coeff_flag for this 4x4 sub-block
+        const start_pos: usize = if (sub_idx == last_sub_block) last_scan_pos else 15;
+        var sig_flags: [16]u1 = @splat(0);
+        if (sub_idx == last_sub_block) sig_flags[last_scan_pos] = 1;
+
+        var n_i: isize = @as(isize, @intCast(start_pos)) - (if (sub_idx == last_sub_block) @as(isize, 1) else 0);
+        while (n_i >= 0) : (n_i -= 1) {
+            const pos: usize = @intCast(n_i);
+            if (pos == 0 and infer_dc_sig) {
+                sig_flags[0] = 1;
+                break;
+            }
+            const x_in: usize = coeff_scan[pos].x;
+            const y_in: usize = coeff_scan[pos].y;
+            const x_c = (x_s << 2) + x_in;
+            const y_c = (y_s << 2) + y_in;
+
+            const sig_ctx = deriveSigCoeffCtx(log2_tb_size, c_idx, scan_idx, x_s, y_s, x_in, y_in, x_c, y_c, prev_csbf);
+            const sf = self.cabac.decodeDecision(cabac_mod.CTX_SIG_COEFF + sig_ctx);
+            sig_flags[pos] = sf;
+            if (sf == 1) infer_dc_sig = false;
+        }
+
+        // 2. Determine ctxSet for greater1 / greater2
+        var ctx_set: usize = if (sub_idx > 0 and c_idx == 0) 2 else 0;
+        if (!first_sb.* and last_greater1_ctx.* == 0) ctx_set += 1;
+        first_sb.* = false;
+        const ctx_set_full = ctx_set + (if (c_idx == 0) @as(usize, 0) else 4);
+
+        // 3. Decode coeff_abs_level_greater1_flag (up to 8 sig coeffs)
+        var greater1_ctx: usize = 1;
+        var num_gt1_coded: usize = 0;
+        var first_gt1_pos: isize = -1;
+        var gt1_flags: [16]u1 = @splat(0);
+        var first_sig_pos: usize = 16;
+        var last_sig_in_sb: isize = -1;
+
+        var p_i: isize = @intCast(start_pos);
+        while (p_i >= 0) : (p_i -= 1) {
+            const pos: usize = @intCast(p_i);
+            if (sig_flags[pos] == 0) continue;
+            if (last_sig_in_sb < 0) last_sig_in_sb = @intCast(pos);
+            first_sig_pos = pos;
+            if (num_gt1_coded < 8) {
+                const g1 = self.cabac.decodeDecision(cabac_mod.CTX_GT1 + ctx_set_full * 4 + greater1_ctx);
+                gt1_flags[pos] = g1;
+                num_gt1_coded += 1;
+                if (g1 == 1) {
+                    if (first_gt1_pos < 0) first_gt1_pos = @intCast(pos);
+                    greater1_ctx = 0;
+                } else if (greater1_ctx > 0 and greater1_ctx < 3) {
+                    greater1_ctx += 1;
+                }
+            }
+        }
+        last_greater1_ctx.* = greater1_ctx;
+
+        // 4. Decode coeff_abs_level_greater2_flag (for first_gt1_pos only)
+        var gt2_flag: u1 = 0;
+        if (first_gt1_pos >= 0) {
+            gt2_flag = self.cabac.decodeDecision(cabac_mod.CTX_GT2 + ctx_set_full);
+        }
+
+        // 5. Sign data hiding check
+        const sign_hidden = self.pps.sign_data_hiding_enabled_flag and !transquant_bypass and
+            (last_sig_in_sb - @as(isize, @intCast(first_sig_pos)) > 3);
+
+        // 6. Decode coeff_sign_flag
+        var signs: [16]u1 = @splat(0);
+        p_i = @intCast(start_pos);
+        while (p_i >= 0) : (p_i -= 1) {
+            const pos: usize = @intCast(p_i);
+            if (sig_flags[pos] == 0) continue;
+            if (sign_hidden and pos == first_sig_pos) continue;
+            signs[pos] = self.cabac.decodeBypass();
+        }
+
+        // 7. Decode coeff_abs_level_remaining & reconstruct levels
+        var rice_param: u5 = 0;
+        var sum_abs: u32 = 0;
+        var gt1_seen: usize = 0;
+        p_i = @intCast(start_pos);
+        while (p_i >= 0) : (p_i -= 1) {
+            const pos: usize = @intCast(p_i);
+            if (sig_flags[pos] == 0) continue;
+
+            var base_level: u32 = 1;
+            var has_rem = false;
+            if (gt1_seen < 8) {
+                gt1_seen += 1;
+                if (gt1_flags[pos] == 1) {
+                    base_level += 1;
+                    if (@as(isize, @intCast(pos)) == first_gt1_pos) {
+                        if (gt2_flag == 1) {
+                            base_level += 1;
+                            has_rem = true;
+                        }
+                    } else {
+                        has_rem = true;
+                    }
+                }
+            } else {
+                has_rem = true;
+            }
+
+            var abs_level: u32 = base_level;
+            if (has_rem) {
+                const rem = self.cabac.decodeCoeffAbsLevelRemaining(rice_param);
+                abs_level += rem;
+                if (abs_level > (@as(u32, 3) << rice_param) and rice_param < 4) {
+                    rice_param += 1;
+                }
+            }
+
+            sum_abs +%= abs_level;
+            const sign: u1 = if (sign_hidden and pos == first_sig_pos) @intCast(sum_abs & 1) else signs[pos];
+            const signed_level: i32 = if (sign == 1) -@as(i32, @intCast(abs_level)) else @as(i32, @intCast(abs_level));
+
+            const x_c = (x_s << 2) + coeff_scan[pos].x;
+            const y_c = (y_s << 2) + coeff_scan[pos].y;
+            coeffs[y_c * n + x_c] = signed_level;
+        }
     }
 };
 
@@ -839,6 +913,273 @@ fn deriveSigCoeffCtx(
     } else {
         const base: usize = if (log2_tb_size == 3) 36 else 39;
         return base + sig_ctx;
+    }
+}
+
+const SliceHeaderState = struct {
+    slice_qp_y: i32 = 26,
+    cb_off: i32 = 0,
+    cr_off: i32 = 0,
+    sao_luma: bool = false,
+    sao_chroma: bool = false,
+};
+
+const ParsedSliceHeader = struct {
+    sps: *const HevcSps,
+    pps: *const HevcPps,
+    slice_addr: usize,
+    state: SliceHeaderState,
+    entry_offsets: std.ArrayList(usize),
+    slice_data_start: usize,
+};
+
+fn parseSliceHeader(
+    allocator: std.mem.Allocator,
+    ps: *const ps_mod.HevcParamSets,
+    n: ps_mod.HevcNalUnit,
+    br: *BitReader,
+    prev_state: *SliceHeaderState,
+) !ParsedSliceHeader {
+    const first_slice = (try br.readBit()) != 0;
+    if (n.nal_unit_type >= 16 and n.nal_unit_type <= 23) {
+        _ = try br.readBit(); // no_output_of_prior_pics_flag
+    }
+    const pps_id = try br.readUe();
+    if (pps_id >= 64 or !ps.pps_list[pps_id].valid) return error.InvalidPps;
+    const pps = &ps.pps_list[pps_id];
+    if (pps.sps_id >= 16 or !ps.sps_list[pps.sps_id].valid) return error.InvalidSps;
+    const sps = &ps.sps_list[pps.sps_id];
+
+    if (sps.chroma_format_idc != 1 or (sps.bit_depth_luma != 8 and sps.bit_depth_luma != 10) or sps.bit_depth_luma != sps.bit_depth_chroma) {
+        return error.UnsupportedHevcFormat;
+    }
+
+    const total_ctbs = sps.picWidthInCtbs() * sps.picHeightInCtbs();
+    var dependent_slice = false;
+    var slice_addr: usize = 0;
+    if (!first_slice) {
+        if (pps.dependent_slice_segments_enabled_flag) {
+            dependent_slice = (try br.readBit()) != 0;
+        }
+        const addr_bits = ceilLog2(total_ctbs);
+        if (addr_bits > 0) slice_addr = @intCast(try br.readBits(addr_bits));
+    }
+
+    var state = prev_state.*;
+    if (!dependent_slice) {
+        if (pps.num_extra_slice_header_bits > 0) try br.skipBits(pps.num_extra_slice_header_bits);
+        const slice_type = try br.readUe();
+        if (slice_type != 2) return error.NotAnISlice;
+        if (pps.output_flag_present_flag) _ = try br.readBit();
+        if (sps.separate_colour_plane_flag) _ = try br.readBits(2);
+
+        if (n.nal_unit_type != 19 and n.nal_unit_type != 20) {
+            _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
+            const st_rps_sps = (try br.readBit()) != 0;
+            if (!st_rps_sps) {
+                var num_delta_pocs = sps.st_rps_num_delta_pocs;
+                const num_st: usize = @intCast(sps.num_short_term_ref_pic_sets);
+                try ps_mod.skipShortTermRefPicSet(br, num_st, num_st, &num_delta_pocs);
+            } else if (sps.num_short_term_ref_pic_sets > 1) {
+                const bits = ceilLog2(@intCast(sps.num_short_term_ref_pic_sets));
+                if (bits > 0) try br.skipBits(bits);
+            }
+            if (sps.long_term_ref_pics_present_flag) {
+                const num_lt_sps: usize = if (sps.num_long_term_ref_pics_sps > 0) @intCast(try br.readUe()) else 0;
+                const num_lt_pics: usize = @intCast(try br.readUe());
+                if (num_lt_sps + num_lt_pics > 64) return error.InvalidRps;
+                const lt_idx_bits = ceilLog2(@intCast(sps.num_long_term_ref_pics_sps));
+                for (0..num_lt_sps + num_lt_pics) |i| {
+                    if (i < num_lt_sps) {
+                        if (sps.num_long_term_ref_pics_sps > 1 and lt_idx_bits > 0) {
+                            try br.skipBits(lt_idx_bits); // lt_idx_sps[i]
+                        }
+                    } else {
+                        _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
+                        _ = try br.readBit(); // used_by_curr_pic_lt_flag[i]
+                    }
+                    if (try br.readBit() == 1) _ = try br.readUe(); // delta_poc_msb_cycle_lt[i]
+                }
+            }
+            if (sps.sps_temporal_mvp_enabled_flag) _ = try br.readBit();
+        }
+
+        if (sps.sao_enabled_flag) {
+            state.sao_luma = (try br.readBit()) != 0;
+            state.sao_chroma = (try br.readBit()) != 0;
+        }
+
+        const slice_qp_delta = try br.readSe();
+        state.slice_qp_y = 26 + pps.init_qp_minus26 + slice_qp_delta;
+
+        if (pps.pps_slice_chroma_qp_offsets_present_flag) {
+            state.cb_off = try br.readSe();
+            state.cr_off = try br.readSe();
+        } else {
+            state.cb_off = 0;
+            state.cr_off = 0;
+        }
+
+        var deblock_disabled = pps.pps_deblocking_filter_disabled_flag;
+        if (pps.deblocking_filter_control_present_flag) {
+            var override_flag = false;
+            if (pps.deblocking_filter_override_enabled_flag) {
+                override_flag = (try br.readBit()) != 0;
+            }
+            if (override_flag) {
+                deblock_disabled = (try br.readBit()) != 0;
+                if (!deblock_disabled) {
+                    _ = try br.readSe();
+                    _ = try br.readSe();
+                }
+            }
+        }
+
+        if (pps.pps_loop_filter_across_slices_enabled_flag and (state.sao_luma or state.sao_chroma or !deblock_disabled)) {
+            _ = try br.readBit(); // slice_loop_filter_across_slices_enabled_flag
+        }
+
+        prev_state.* = state;
+    }
+
+    // Entry point offsets (for tiles / WPP)
+    var entry_offsets = std.ArrayList(usize).empty;
+    errdefer entry_offsets.deinit(allocator);
+    if (pps.tiles_enabled_flag or pps.entropy_coding_sync_enabled_flag) {
+        const num_ep = try br.readUe();
+        if (num_ep > 0) {
+            const offset_len: u6 = @intCast((try br.readUe()) + 1);
+            for (0..num_ep) |_| {
+                try entry_offsets.append(allocator, @intCast((try br.readBits(offset_len)) + 1));
+            }
+        }
+    }
+
+    if (pps.slice_segment_header_extension_present_flag) {
+        const ext_len = try br.readUe();
+        try br.skipBits(@as(usize, ext_len) * 8);
+    }
+
+    // byte_alignment(): 1 stop bit + 0..7 padding bits
+    _ = try br.readBit();
+    br.byteAlign();
+
+    return .{
+        .sps = sps,
+        .pps = pps,
+        .slice_addr = slice_addr,
+        .state = state,
+        .entry_offsets = entry_offsets,
+        .slice_data_start = br.byteOffset(),
+    };
+}
+
+fn buildTileBounds(pps: *const HevcPps, ctb_w: usize, ctb_h: usize, col_bd: *[65]usize, row_bd: *[65]usize) void {
+    col_bd.* = @splat(0);
+    row_bd.* = @splat(0);
+    if (pps.tiles_enabled_flag) {
+        if (pps.uniform_spacing_flag) {
+            for (0..pps.num_tile_columns + 1) |i| col_bd[i] = (i * ctb_w) / pps.num_tile_columns;
+            for (0..pps.num_tile_rows + 1) |i| row_bd[i] = (i * ctb_h) / pps.num_tile_rows;
+        } else {
+            col_bd[0] = 0;
+            for (0..pps.num_tile_columns - 1) |i| col_bd[i + 1] = col_bd[i] + pps.col_width_minus1[i] + 1;
+            col_bd[pps.num_tile_columns] = ctb_w;
+            row_bd[0] = 0;
+            for (0..pps.num_tile_rows - 1) |i| row_bd[i + 1] = row_bd[i] + pps.row_height_minus1[i] + 1;
+            row_bd[pps.num_tile_rows] = ctb_h;
+        }
+    } else {
+        col_bd[0] = 0;
+        col_bd[1] = ctb_w;
+        row_bd[0] = 0;
+        row_bd[1] = ctb_h;
+    }
+}
+
+fn decodeSliceCtus(
+    ctx: *SliceCtx,
+    sps: *const HevcSps,
+    pps: *const HevcPps,
+    col_bd: *const [65]usize,
+    row_bd: *const [65]usize,
+    slice_addr: usize,
+    entry_offsets: []const usize,
+    mapped: *const ps_mod.RbspWithMap,
+    ebsp_len: usize,
+    start_ebsp: usize,
+) !void {
+    const ctb_w = sps.picWidthInCtbs();
+    const ctb_size = sps.ctbSize();
+    var cur_ebsp = start_ebsp;
+    var substream_idx: usize = 0;
+    var wpp_saved: ?cabac_mod.CabacStateSnapshot = null;
+    var stop_slice = false;
+
+    for (0..pps.num_tile_rows) |tr| {
+        if (stop_slice) break;
+        for (0..pps.num_tile_columns) |tc| {
+            if (stop_slice) break;
+            const tx0_ctb = col_bd[tc];
+            const tx1_ctb = col_bd[tc + 1];
+            const ty0_ctb = row_bd[tr];
+            const ty1_ctb = row_bd[tr + 1];
+
+            ctx.tile_x0 = tx0_ctb * ctb_size;
+            ctx.tile_y0 = ty0_ctb * ctb_size;
+            ctx.tile_x1 = @min(tx1_ctb * ctb_size, sps.pic_width_in_luma_samples);
+            ctx.tile_y1 = @min(ty1_ctb * ctb_size, sps.pic_height_in_luma_samples);
+
+            for (ty0_ctb..ty1_ctb) |ry| {
+                if (stop_slice) break;
+                for (tx0_ctb..tx1_ctb) |rx| {
+                    const rs_addr = ry * ctb_w + rx;
+                    if (rs_addr < slice_addr) continue;
+
+                    // WPP state restore at start of each CTU row (rx == tx0_ctb and ry > ty0_ctb)
+                    if (pps.entropy_coding_sync_enabled_flag and rx == tx0_ctb and ry > ty0_ctb) {
+                        if (wpp_saved) |snap| {
+                            ctx.cabac.restoreState(snap);
+                        } else {
+                            ctx.cabac.initContexts(ctx.slice_qp_y);
+                        }
+                        ctx.cur_qp_y = ctx.slice_qp_y;
+                    }
+
+                    // Parse SAO + Coding Quadtree for CTU (rx, ry)
+                    ctx.parseSaoCtu(rx, ry, tx0_ctb, ty0_ctb);
+                    try ctx.decodeCodingQuadtree(rx * ctb_size, ry * ctb_size, sps.ctbLog2Size(), 0);
+
+                    // WPP state save after 2nd CTU in row (rx == tx0_ctb + 1)
+                    if (pps.entropy_coding_sync_enabled_flag and rx == tx0_ctb + 1) {
+                        wpp_saved = ctx.cabac.saveState();
+                    }
+
+                    if (ctx.cabac.decodeTerminate() == 1) {
+                        stop_slice = true;
+                        break;
+                    }
+
+                    // Check end_of_subset_one_bit (WPP row end or Tile end)
+                    const at_tile_end = (rx + 1 == tx1_ctb and ry + 1 == ty1_ctb);
+                    const at_wpp_row_end = pps.entropy_coding_sync_enabled_flag and (rx + 1 == tx1_ctb);
+                    if (at_tile_end or at_wpp_row_end) {
+                        _ = ctx.cabac.decodeTerminate();
+                        const next_byte: usize = if (substream_idx < entry_offsets.len) blk: {
+                            cur_ebsp += entry_offsets[substream_idx];
+                            substream_idx += 1;
+                            break :blk mapped.ebsp_to_rbsp[@min(cur_ebsp, ebsp_len)];
+                        } else ctx.cabac.alignedBytePosAfterTerminate();
+                        ctx.cabac.resetEngineAtByte(next_byte);
+                        if (at_tile_end) {
+                            ctx.cabac.initContexts(ctx.slice_qp_y);
+                            ctx.cur_qp_y = ctx.slice_qp_y;
+                            wpp_saved = null;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -886,11 +1227,7 @@ pub fn decodeIframe(
     }
 
     var decoded_any_slice = false;
-    var last_slice_qp_y: i32 = 26;
-    var last_cb_off: i32 = 0;
-    var last_cr_off: i32 = 0;
-    var last_sao_luma = false;
-    var last_sao_chroma = false;
+    var prev_state = SliceHeaderState{};
 
     for (nals) |n| {
         // Slice NAL unit types: 0..9 (non-IRAP) and 16..21 (BLA/IDR/CRA)
@@ -901,23 +1238,10 @@ pub fn decodeIframe(
         const rbsp = mapped.rbsp;
         var br = BitReader.init(rbsp);
 
-        const first_slice = (try br.readBit()) != 0;
-        if (n.nal_unit_type >= 16 and n.nal_unit_type <= 23) {
-            _ = try br.readBit(); // no_output_of_prior_pics_flag
-        }
-        const pps_id = try br.readUe();
-        if (pps_id >= 64 or !ps.pps_list[pps_id].valid) return error.InvalidPps;
-        const pps = &ps.pps_list[pps_id];
-        if (pps.sps_id >= 16 or !ps.sps_list[pps.sps_id].valid) return error.InvalidSps;
-        const sps = &ps.sps_list[pps.sps_id];
-
-        if (sps.chroma_format_idc != 1 or (sps.bit_depth_luma != 8 and sps.bit_depth_luma != 10) or sps.bit_depth_luma != sps.bit_depth_chroma) {
-            return error.UnsupportedHevcFormat;
-        }
-
-        const ctb_w = sps.picWidthInCtbs();
-        const ctb_h = sps.picHeightInCtbs();
-        const total_ctbs = ctb_w * ctb_h;
+        var sh = try parseSliceHeader(allocator, &ps, n, &br, &prev_state);
+        defer sh.entry_offsets.deinit(allocator);
+        const sps = sh.sps;
+        const pps = sh.pps;
 
         // Allocate frame buffers once
         if (active_sps == null) {
@@ -950,148 +1274,9 @@ pub fn decodeIframe(
             @memset(decoded_chroma_2x2, false);
         }
 
-        var dependent_slice = false;
-        var slice_addr: usize = 0;
-        if (!first_slice) {
-            if (pps.dependent_slice_segments_enabled_flag) {
-                dependent_slice = (try br.readBit()) != 0;
-            }
-            const addr_bits = ceilLog2(total_ctbs);
-            if (addr_bits > 0) slice_addr = @intCast(try br.readBits(addr_bits));
-        }
-
-        var slice_qp_y = last_slice_qp_y;
-        var cb_off = last_cb_off;
-        var cr_off = last_cr_off;
-        var sao_luma = last_sao_luma;
-        var sao_chroma = last_sao_chroma;
-
-        if (!dependent_slice) {
-            if (pps.num_extra_slice_header_bits > 0) try br.skipBits(pps.num_extra_slice_header_bits);
-            const slice_type = try br.readUe();
-            if (slice_type != 2) return error.NotAnISlice;
-            if (pps.output_flag_present_flag) _ = try br.readBit();
-            if (sps.separate_colour_plane_flag) _ = try br.readBits(2);
-
-            if (n.nal_unit_type != 19 and n.nal_unit_type != 20) {
-                _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
-                const st_rps_sps = (try br.readBit()) != 0;
-                if (!st_rps_sps) {
-                    var num_delta_pocs = sps.st_rps_num_delta_pocs;
-                    const num_st: usize = @intCast(sps.num_short_term_ref_pic_sets);
-                    try ps_mod.skipShortTermRefPicSet(&br, num_st, num_st, &num_delta_pocs);
-                } else if (sps.num_short_term_ref_pic_sets > 1) {
-                    const bits = ceilLog2(@intCast(sps.num_short_term_ref_pic_sets));
-                    if (bits > 0) try br.skipBits(bits);
-                }
-                if (sps.long_term_ref_pics_present_flag) {
-                    const num_lt_sps: usize = if (sps.num_long_term_ref_pics_sps > 0) @intCast(try br.readUe()) else 0;
-                    const num_lt_pics: usize = @intCast(try br.readUe());
-                    if (num_lt_sps + num_lt_pics > 64) return error.InvalidRps;
-                    const lt_idx_bits = ceilLog2(@intCast(sps.num_long_term_ref_pics_sps));
-                    for (0..num_lt_sps + num_lt_pics) |i| {
-                        if (i < num_lt_sps) {
-                            if (sps.num_long_term_ref_pics_sps > 1 and lt_idx_bits > 0) {
-                                try br.skipBits(lt_idx_bits); // lt_idx_sps[i]
-                            }
-                        } else {
-                            _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
-                            _ = try br.readBit(); // used_by_curr_pic_lt_flag[i]
-                        }
-                        if (try br.readBit() == 1) _ = try br.readUe(); // delta_poc_msb_cycle_lt[i]
-                    }
-                }
-                if (sps.sps_temporal_mvp_enabled_flag) _ = try br.readBit();
-            }
-
-            if (sps.sao_enabled_flag) {
-                sao_luma = (try br.readBit()) != 0;
-                sao_chroma = (try br.readBit()) != 0;
-            }
-
-            const slice_qp_delta = try br.readSe();
-            slice_qp_y = 26 + pps.init_qp_minus26 + slice_qp_delta;
-
-            if (pps.pps_slice_chroma_qp_offsets_present_flag) {
-                cb_off = try br.readSe();
-                cr_off = try br.readSe();
-            } else {
-                cb_off = 0;
-                cr_off = 0;
-            }
-
-            var deblock_disabled = pps.pps_deblocking_filter_disabled_flag;
-            if (pps.deblocking_filter_control_present_flag) {
-                var override_flag = false;
-                if (pps.deblocking_filter_override_enabled_flag) {
-                    override_flag = (try br.readBit()) != 0;
-                }
-                if (override_flag) {
-                    deblock_disabled = (try br.readBit()) != 0;
-                    if (!deblock_disabled) {
-                        _ = try br.readSe();
-                        _ = try br.readSe();
-                    }
-                }
-            }
-
-            if (pps.pps_loop_filter_across_slices_enabled_flag and (sao_luma or sao_chroma or !deblock_disabled)) {
-                _ = try br.readBit(); // slice_loop_filter_across_slices_enabled_flag
-            }
-
-            last_slice_qp_y = slice_qp_y;
-            last_cb_off = cb_off;
-            last_cr_off = cr_off;
-            last_sao_luma = sao_luma;
-            last_sao_chroma = sao_chroma;
-        }
-
-        // Entry point offsets (for tiles / WPP)
-        var entry_offsets = std.ArrayList(usize).empty;
-        defer entry_offsets.deinit(allocator);
-        if (pps.tiles_enabled_flag or pps.entropy_coding_sync_enabled_flag) {
-            const num_ep = try br.readUe();
-            if (num_ep > 0) {
-                const offset_len: u6 = @intCast((try br.readUe()) + 1);
-                for (0..num_ep) |_| {
-                    try entry_offsets.append(allocator, @intCast((try br.readBits(offset_len)) + 1));
-                }
-            }
-        }
-
-        if (pps.slice_segment_header_extension_present_flag) {
-            const ext_len = try br.readUe();
-            try br.skipBits(@as(usize, ext_len) * 8);
-        }
-
-        // byte_alignment(): 1 stop bit + 0..7 padding bits
-        _ = try br.readBit();
-        br.byteAlign();
-        const slice_data_start = br.byteOffset();
-        var cur_ebsp: usize = mapped.rbsp_to_ebsp[@min(slice_data_start, rbsp.len)];
-        var substream_idx: usize = 0;
-
-        // Build tile column/row bounds in CTBs
-        var col_bd: [65]usize = @splat(0);
-        var row_bd: [65]usize = @splat(0);
-        if (pps.tiles_enabled_flag) {
-            if (pps.uniform_spacing_flag) {
-                for (0..pps.num_tile_columns + 1) |i| col_bd[i] = (i * ctb_w) / pps.num_tile_columns;
-                for (0..pps.num_tile_rows + 1) |i| row_bd[i] = (i * ctb_h) / pps.num_tile_rows;
-            } else {
-                col_bd[0] = 0;
-                for (0..pps.num_tile_columns - 1) |i| col_bd[i + 1] = col_bd[i] + pps.col_width_minus1[i] + 1;
-                col_bd[pps.num_tile_columns] = ctb_w;
-                row_bd[0] = 0;
-                for (0..pps.num_tile_rows - 1) |i| row_bd[i + 1] = row_bd[i] + pps.row_height_minus1[i] + 1;
-                row_bd[pps.num_tile_rows] = ctb_h;
-            }
-        } else {
-            col_bd[0] = 0;
-            col_bd[1] = ctb_w;
-            row_bd[0] = 0;
-            row_bd[1] = ctb_h;
-        }
+        var col_bd: [65]usize = undefined;
+        var row_bd: [65]usize = undefined;
+        buildTileBounds(pps, sps.picWidthInCtbs(), sps.picHeightInCtbs(), &col_bd, &row_bd);
 
         const min_cb_w = (sps.pic_width_in_luma_samples + sps.minCbSize() - 1) >> sps.log2_min_luma_cb_size;
         const b4_w = (sps.pic_width_in_luma_samples + 3) >> 2;
@@ -1099,12 +1284,12 @@ pub fn decodeIframe(
         var ctx = SliceCtx{
             .sps = sps,
             .pps = pps,
-            .cabac = HevcCabac.init(rbsp, slice_data_start, slice_qp_y),
-            .slice_qp_y = slice_qp_y,
-            .slice_cb_qp_offset = cb_off,
-            .slice_cr_qp_offset = cr_off,
-            .slice_sao_luma = sao_luma,
-            .slice_sao_chroma = sao_chroma,
+            .cabac = HevcCabac.init(rbsp, sh.slice_data_start, sh.state.slice_qp_y),
+            .slice_qp_y = sh.state.slice_qp_y,
+            .slice_cb_qp_offset = sh.state.cb_off,
+            .slice_cr_qp_offset = sh.state.cr_off,
+            .slice_sao_luma = sh.state.sao_luma,
+            .slice_sao_chroma = sh.state.sao_chroma,
             .y_plane = y_plane,
             .u_plane = u_plane,
             .v_plane = v_plane,
@@ -1117,89 +1302,12 @@ pub fn decodeIframe(
             .decoded_luma_4x4 = decoded_luma_4x4,
             .decoded_chroma_2x2 = decoded_chroma_2x2,
             .b4_w = b4_w,
-            .cur_qp_y = slice_qp_y,
-            .qp_y_pred_left = &.{},
+            .cur_qp_y = sh.state.slice_qp_y,
             .qp_y_grid = qp_y_grid,
         };
 
-        // Build CTB decode order (tile scan order)
-        const ctb_size = sps.ctbSize();
-        var wpp_saved: ?cabac_mod.CabacStateSnapshot = null;
-        var ctb_idx_in_pic: usize = 0;
-        var stop_slice = false;
-
-        for (0..pps.num_tile_rows) |tr| {
-            if (stop_slice) break;
-            for (0..pps.num_tile_columns) |tc| {
-                if (stop_slice) break;
-                const tx0_ctb = col_bd[tc];
-                const tx1_ctb = col_bd[tc + 1];
-                const ty0_ctb = row_bd[tr];
-                const ty1_ctb = row_bd[tr + 1];
-
-                ctx.tile_x0 = tx0_ctb * ctb_size;
-                ctx.tile_y0 = ty0_ctb * ctb_size;
-                ctx.tile_x1 = @min(tx1_ctb * ctb_size, sps.pic_width_in_luma_samples);
-                ctx.tile_y1 = @min(ty1_ctb * ctb_size, sps.pic_height_in_luma_samples);
-
-                for (ty0_ctb..ty1_ctb) |ry| {
-                    if (stop_slice) break;
-                    for (tx0_ctb..tx1_ctb) |rx| {
-                        const rs_addr = ry * ctb_w + rx;
-                        if (rs_addr < slice_addr) {
-                            ctb_idx_in_pic += 1;
-                            continue;
-                        }
-
-                        // WPP state restore at start of each CTU row (rx == tx0_ctb and ry > ty0_ctb)
-                        if (pps.entropy_coding_sync_enabled_flag and rx == tx0_ctb and ry > ty0_ctb) {
-                            if (wpp_saved) |snap| {
-                                ctx.cabac.restoreState(snap);
-                            } else {
-                                ctx.cabac.initContexts(slice_qp_y);
-                            }
-                            ctx.cur_qp_y = slice_qp_y;
-                        }
-
-                        // Parse SAO + Coding Quadtree for CTU (rx, ry)
-                        ctx.parseSaoCtu(rx, ry, tx0_ctb, ty0_ctb);
-                        try ctx.decodeCodingQuadtree(rx * ctb_size, ry * ctb_size, sps.ctbLog2Size(), 0);
-
-                        // WPP state save after 2nd CTU in row (rx == tx0_ctb + 1)
-                        if (pps.entropy_coding_sync_enabled_flag and rx == tx0_ctb + 1) {
-                            wpp_saved = ctx.cabac.saveState();
-                        }
-
-                        const end_of_slice = ctx.cabac.decodeTerminate() == 1;
-                        if (end_of_slice) {
-                            stop_slice = true;
-                            break;
-                        }
-
-                        // Check end_of_subset_one_bit (WPP row end or Tile end)
-                        const at_tile_end = (rx + 1 == tx1_ctb and ry + 1 == ty1_ctb);
-                        const at_wpp_row_end = pps.entropy_coding_sync_enabled_flag and (rx + 1 == tx1_ctb);
-                        if (at_tile_end or at_wpp_row_end) {
-                            _ = ctx.cabac.decodeTerminate();
-                            const next_byte: usize = if (substream_idx < entry_offsets.items.len) blk: {
-                                cur_ebsp += entry_offsets.items[substream_idx];
-                                substream_idx += 1;
-                                break :blk mapped.ebsp_to_rbsp[@min(cur_ebsp, n.ebsp.len)];
-                            } else ctx.cabac.alignedBytePosAfterTerminate();
-                            ctx.cabac.resetEngineAtByte(next_byte);
-                            if (at_tile_end) {
-                                ctx.cabac.initContexts(slice_qp_y);
-                                ctx.cur_qp_y = slice_qp_y;
-                                wpp_saved = null;
-                            }
-                        }
-
-                        ctb_idx_in_pic += 1;
-                    }
-                }
-            }
-        }
-
+        const start_ebsp: usize = mapped.rbsp_to_ebsp[@min(sh.slice_data_start, rbsp.len)];
+        try decodeSliceCtus(&ctx, sps, pps, &col_bd, &row_bd, sh.slice_addr, sh.entry_offsets.items, &mapped, n.ebsp.len, start_ebsp);
         decoded_any_slice = true;
     }
 

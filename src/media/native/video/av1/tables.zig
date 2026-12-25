@@ -24,8 +24,8 @@ pub const TxSize = enum(u5) {
 };
 
 pub const TxfmInfo = struct {
-    w4: usize, // width in 4px units
-    h4: usize, // height in 4px units
+    w4: u8, // width in 4px units
+    h4: u8, // height in 4px units
     lw: u3, // log2(w4)
     lh: u3, // log2(h4)
     min_tx: u3,
@@ -106,10 +106,6 @@ pub const MAX_TX_FOR_BS = [22][2]u5{
     .{ 6, 0 }, .{ 13, 5 }, .{ 5, 0 }, .{ 0, 0 },
 };
 
-pub const YMODE_SIZE_CTX = [22]u8{
-    3, 3, 3, 3, 3, 2, 3, 3, 2, 1, 2, 2, 2, 1, 0, 1, 1, 1, 0, 0, 0, 0,
-};
-
 pub const AL_PART_CTX = [2][5][10]i8{
     .{
         .{ 0x00, 0x00, 0x10, -1, 0x00, 0x10, 0x10, 0x10, -1,   -1 },
@@ -127,7 +123,7 @@ pub const AL_PART_CTX = [2][5][10]i8{
     },
 };
 
-pub const PARTITION_TYPE_COUNT = [5]usize{ 7, 9, 9, 9, 3 };
+pub const PARTITION_TYPE_COUNT = [5]u8{ 7, 9, 9, 9, 3 };
 
 /// [bl_level][partition][0..2] -> BlockSize
 pub const BLOCK_SIZES = [5][10][2]u8{

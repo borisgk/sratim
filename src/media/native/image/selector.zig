@@ -87,22 +87,122 @@ pub fn analyzeFrame(img: *const RgbImage) FrameMetrics {
     };
 }
 
-/// Selects the best representative frame index from `frames` using FFmpeg's `vf_thumbnail`
-/// RGB histogram mean-distance algorithm + black/flat rejection + sharpness tie-breaker.
-pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbImage) !usize {
-    if (frames.len == 0) return error.NoCandidateFrames;
-    if (frames.len == 1) return 0;
+/// Converts a single YUV pixel to RGB using the same limited-range BT.709 / BT.601 fixed-point math as `YuvFrame.toRgb24`.
+inline fn sampleYuvPixelRgb(
+    frame: *const yuv.YuvFrame,
+    cw: usize,
+    shift: u4,
+    cy: i32,
+    crv: i32,
+    cgu: i32,
+    cgv: i32,
+    cbu: i32,
+    x: usize,
+    y: usize,
+) [3]u8 {
+    const y_off = y * frame.width;
+    const c_off = (y >> 1) * cw;
+    const y8: i32 = @as(i32, frame.y[y_off + x] >> shift) - 16;
+    const u8_val: i32 = @as(i32, frame.u[c_off + (x >> 1)] >> shift) - 128;
+    const v8_val: i32 = @as(i32, frame.v[c_off + (x >> 1)] >> shift) - 128;
+    const y_term = cy * y8 + 32768;
+    return .{
+        @intCast(std.math.clamp((y_term + crv * v8_val) >> 16, 0, 255)),
+        @intCast(std.math.clamp((y_term + cgu * u8_val + cgv * v8_val) >> 16, 0, 255)),
+        @intCast(std.math.clamp((y_term + cbu * u8_val) >> 16, 0, 255)),
+    };
+}
 
-    const metrics = try allocator.alloc(FrameMetrics, frames.len);
-    defer allocator.free(metrics);
-
-    var usable_count: usize = 0;
-    for (frames, 0..) |*f, i| {
-        metrics[i] = analyzeFrame(f);
-        if (metrics[i].is_usable) usable_count += 1;
+/// Computes `FrameMetrics` directly on a `YuvFrame`'s strided grid without allocating or converting
+/// a full-resolution RGB24 buffer (converting only the ~160px-long-axis sampled pixels).
+pub fn analyzeYuvFrame(frame: *const yuv.YuvFrame) FrameMetrics {
+    var hist: [3][256]f64 = @splat(@splat(0.0));
+    if (frame.width == 0 or frame.height == 0) {
+        return .{ .hist = hist, .mean_luma = 0, .luma_stddev = 0, .sharpness = 0, .is_usable = false };
     }
 
-    // Compute average RGB histogram across usable frames (or all frames if none passed threshold)
+    const cw = (frame.width + 1) / 2;
+    const shift: u4 = if (frame.bit_depth > 8) @intCast(frame.bit_depth - 8) else 0;
+    const use_bt709 = (frame.width >= 1280 or frame.height >= 720);
+    const cy: i32 = 76309;
+    const crv: i32 = if (use_bt709) 117489 else 104597;
+    const cgu: i32 = if (use_bt709) -13975 else -25675;
+    const cgv: i32 = if (use_bt709) -34925 else -53279;
+    const cbu: i32 = if (use_bt709) 138438 else 132201;
+
+    const stride: usize = @max(1, @max(frame.width, frame.height) / 160);
+    var count: f64 = 0.0;
+    var sum_y: f64 = 0.0;
+    var sum_y2: f64 = 0.0;
+    var edge_sum: f64 = 0.0;
+    var edge_cnt: f64 = 0.0;
+
+    var y: usize = 0;
+    while (y < frame.height) : (y += stride) {
+        var x: usize = 0;
+        while (x < frame.width) : (x += stride) {
+            const rgb = sampleYuvPixelRgb(frame, cw, shift, cy, crv, cgu, cgv, cbu, x, y);
+            hist[0][rgb[0]] += 1.0;
+            hist[1][rgb[1]] += 1.0;
+            hist[2][rgb[2]] += 1.0;
+
+            const luma = 0.299 * @as(f64, @floatFromInt(rgb[0])) +
+                0.587 * @as(f64, @floatFromInt(rgb[1])) +
+                0.114 * @as(f64, @floatFromInt(rgb[2]));
+            sum_y += luma;
+            sum_y2 += luma * luma;
+            count += 1.0;
+
+            if (x >= stride and x + stride < frame.width and y >= stride and y + stride < frame.height) {
+                const gl = sampleYuvPixelRgb(frame, cw, shift, cy, crv, cgu, cgv, cbu, x - stride, y)[1];
+                const gr = sampleYuvPixelRgb(frame, cw, shift, cy, crv, cgu, cgv, cbu, x + stride, y)[1];
+                const gu = sampleYuvPixelRgb(frame, cw, shift, cy, crv, cgu, cgv, cbu, x, y - stride)[1];
+                const gd = sampleYuvPixelRgb(frame, cw, shift, cy, crv, cgu, cgv, cbu, x, y + stride)[1];
+                const lap = @abs(4.0 * @as(f64, @floatFromInt(rgb[1])) -
+                    @as(f64, @floatFromInt(gl)) -
+                    @as(f64, @floatFromInt(gr)) -
+                    @as(f64, @floatFromInt(gu)) -
+                    @as(f64, @floatFromInt(gd)));
+                edge_sum += lap;
+                edge_cnt += 1.0;
+            }
+        }
+    }
+
+    if (count > 0.0) {
+        for (0..3) |c| {
+            for (0..256) |bin| {
+                hist[c][bin] /= count;
+            }
+        }
+    }
+
+    const mean_luma = if (count > 0.0) sum_y / count else 0.0;
+    const variance = if (count > 0.0) @max(0.0, (sum_y2 / count) - mean_luma * mean_luma) else 0.0;
+    const stddev = std.math.sqrt(variance);
+    const sharpness = if (edge_cnt > 0.0) edge_sum / edge_cnt else 0.0;
+    const is_usable = (mean_luma >= 18.0 and mean_luma <= 238.0 and stddev >= 14.0);
+
+    return .{
+        .hist = hist,
+        .mean_luma = mean_luma,
+        .luma_stddev = stddev,
+        .sharpness = sharpness,
+        .is_usable = is_usable,
+    };
+}
+
+/// Selects the best representative index from precomputed `FrameMetrics` using FFmpeg's
+/// `vf_thumbnail` RGB histogram mean-distance algorithm + black/flat rejection + sharpness tie-breaker.
+pub fn selectBestMetricIndex(metrics: []const FrameMetrics) !usize {
+    if (metrics.len == 0) return error.NoCandidateFrames;
+    if (metrics.len == 1) return 0;
+
+    var usable_count: usize = 0;
+    for (metrics) |*m| {
+        if (m.is_usable) usable_count += 1;
+    }
+
     const use_only_usable = (usable_count > 0);
     var avg_hist: [3][256]f64 = @splat(@splat(0.0));
     var denom: f64 = 0.0;
@@ -123,7 +223,6 @@ pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbIma
         }
     }
 
-    // Find max sharpness for subtle tie-breaker normalization
     var max_sharp: f64 = 1.0;
     for (metrics) |*m| {
         if (use_only_usable and !m.is_usable) continue;
@@ -135,7 +234,6 @@ pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbIma
     for (metrics, 0..) |*m, i| {
         if (use_only_usable and !m.is_usable) continue;
 
-        // Squared Euclidean distance to mean RGB histogram (FFmpeg vf_thumbnail rms_error)
         var dist_sq: f64 = 0.0;
         for (0..3) |c| {
             for (0..256) |b| {
@@ -144,7 +242,6 @@ pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbIma
             }
         }
         const rms_dist = std.math.sqrt(dist_sq);
-        // Prefer sharper frames slightly when histogram distances are close
         const sharpness_bonus = 0.015 * (m.sharpness / max_sharp);
         const score = rms_dist - sharpness_bonus;
         if (score < best_score) {
@@ -154,6 +251,45 @@ pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbIma
     }
 
     return best_idx;
+}
+
+/// Selects the best representative frame index from `frames` using FFmpeg's `vf_thumbnail`
+/// RGB histogram mean-distance algorithm + black/flat rejection + sharpness tie-breaker.
+pub fn selectBestFrameIndex(allocator: std.mem.Allocator, frames: []const RgbImage) !usize {
+    if (frames.len == 0) return error.NoCandidateFrames;
+    if (frames.len == 1) return 0;
+
+    const metrics = try allocator.alloc(FrameMetrics, frames.len);
+    defer allocator.free(metrics);
+
+    for (frames, 0..) |*f, i| {
+        metrics[i] = analyzeFrame(f);
+    }
+
+    return selectBestMetricIndex(metrics);
+}
+
+test "analyzeYuvFrame matches analyzeFrame on converted RGB24" {
+    const allocator = std.testing.allocator;
+    var f = try yuv.YuvFrame.init(allocator, 32, 32, 8);
+    defer f.deinit(allocator);
+    for (0..32) |y| {
+        for (0..32) |x| {
+            f.y[y * 32 + x] = if (((x / 4 + y / 4) % 2) == 0) 200 else 50;
+        }
+    }
+    @memset(f.u, 110);
+    @memset(f.v, 145);
+
+    var rgb = try f.toRgb24(allocator);
+    defer rgb.deinit(allocator);
+
+    const m_yuv = analyzeYuvFrame(&f);
+    const m_rgb = analyzeFrame(&rgb);
+    try std.testing.expectEqual(m_rgb.is_usable, m_yuv.is_usable);
+    try std.testing.expectApproxEqAbs(m_rgb.mean_luma, m_yuv.mean_luma, 1e-9);
+    try std.testing.expectApproxEqAbs(m_rgb.luma_stddev, m_yuv.luma_stddev, 1e-9);
+    try std.testing.expectApproxEqAbs(m_rgb.sharpness, m_yuv.sharpness, 1e-9);
 }
 
 test "selectBestFrameIndex rejects black and flat frames and picks representative detailed frame" {

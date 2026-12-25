@@ -1,4 +1,5 @@
 const std = @import("std");
+const common = @import("../common.zig");
 
 /// MSB-first bit reader implementing AV1 §4.10.x primitives (`f`, `uvlc`, `leb128`, `su`, `ns`).
 pub const BitReader = struct {
@@ -104,10 +105,7 @@ pub fn floorLog2(x: usize) usize {
     return 63 - @clz(@as(u64, x));
 }
 
-pub fn ceilLog2(x: usize) usize {
-    if (x <= 1) return 0;
-    return 64 - @clz(@as(u64, x - 1));
-}
+pub const ceilLog2 = common.ceilLog2;
 
 pub fn tileLog2(blk_size: usize, target: usize) usize {
     var k: usize = 0;
@@ -261,7 +259,6 @@ pub fn parseSeqHeader(payload: []const u8) !SeqHeader {
             _ = try br.f(12); // operating_point_idc
             const level_idx = try br.f(5);
             if (level_idx > 7) _ = try br.f(1); // seq_tier
-            if (timing_info_present and false) {} // dec_model omitted if rare
             if (initial_display_delay_present) {
                 if (try br.boolBit()) _ = try br.f(4);
             }
@@ -564,6 +561,58 @@ pub fn parseFrameHeader(sh: *const SeqHeader, payload: []const u8) !FrameHeader 
     try parseTileInfo(sh, &fh, &br);
 
     // quantization_params() (§5.9.12)
+    try parseQuantizationParams(sh, &fh, &br);
+
+    // segmentation_params() (§5.9.14)
+    try parseSegmentationParams(&fh, &br);
+
+    // delta_q_params() (§5.9.17)
+    if (fh.base_q_idx > 0) {
+        fh.delta_q_present = try br.boolBit();
+    }
+    if (fh.delta_q_present) {
+        fh.delta_q_res = @intCast(try br.f(2));
+    }
+
+    // delta_lf_params() (§5.9.18)
+    if (fh.delta_q_present and !fh.allow_intrabc) {
+        fh.delta_lf_present = try br.boolBit();
+        if (fh.delta_lf_present) {
+            fh.delta_lf_res = @intCast(try br.f(2));
+            fh.delta_lf_multi = try br.boolBit();
+        }
+    }
+
+    // Skip loop_filter_params(), parse cdef_params() & lr_params()
+    const coded_lossless = fh.isLossless(fh.base_q_idx) and !fh.segmentation_enabled;
+    if (!coded_lossless and !fh.allow_intrabc) {
+        try skipLoopFilterParams(sh, &br);
+        try parseCdefParams(sh, &fh, &br);
+        try parseLrParams(sh, &fh, &br);
+    }
+
+    // read_tx_mode() (§5.9.21)
+    if (coded_lossless) {
+        fh.tx_mode = .only_4x4;
+    } else {
+        fh.tx_mode = if (try br.boolBit()) .select else .largest;
+    }
+
+    // reduced_tx_set
+    fh.reduced_tx_set = try br.boolBit();
+
+    // global_motion_params() omitted for intra-only frames
+    // film_grain_params() is present only when film_grain_params_present && show_frame
+    if (sh.film_grain_params_present and fh.show_frame) {
+        try skipFilmGrainParams(sh, &br);
+    }
+
+    br.byteAlign();
+    fh.header_bytes = br.byteOffset();
+    return fh;
+}
+
+fn parseQuantizationParams(sh: *const SeqHeader, fh: *FrameHeader, br: *BitReader) !void {
     fh.base_q_idx = @intCast(try br.f(8));
     fh.delta_q_y_dc = try br.readDeltaQ();
     if (!sh.mono_chrome) {
@@ -584,146 +633,96 @@ pub fn parseFrameHeader(sh: *const SeqHeader, payload: []const u8) !FrameHeader 
         fh.qm_u = @intCast(try br.f(4));
         fh.qm_v = if (sh.separate_uv_delta_q) @intCast(try br.f(4)) else fh.qm_u;
     }
+}
 
-    // segmentation_params() (§5.9.14)
+fn parseSegmentationParams(fh: *FrameHeader, br: *BitReader) !void {
     fh.segmentation_enabled = try br.boolBit();
-    if (fh.segmentation_enabled) {
-        fh.segmentation_update_map = true;
-        fh.segmentation_temporal_update = false;
-        fh.segmentation_update_data = true;
-        for (0..MAX_SEGMENTS) |i| {
-            for (0..8) |j| {
-                if (try br.boolBit()) {
-                    fh.seg_feature_enabled[i][j] = true;
-                    const bits = SEG_LVL_BITS[j];
-                    const v: i32 = if (bits == 0) 0 else if (SEG_LVL_SIGNED[j]) try br.su(bits + 1) else @intCast(try br.f(bits));
-                    fh.seg_feature_data[i][j] = v;
-                    fh.last_active_seg_id = @intCast(i);
-                    if (j >= 5) fh.seg_id_preskip = true;
-                }
+    if (!fh.segmentation_enabled) return;
+
+    fh.segmentation_update_map = true;
+    fh.segmentation_temporal_update = false;
+    fh.segmentation_update_data = true;
+    for (0..MAX_SEGMENTS) |i| {
+        for (0..8) |j| {
+            if (try br.boolBit()) {
+                fh.seg_feature_enabled[i][j] = true;
+                const bits = SEG_LVL_BITS[j];
+                const v: i32 = if (bits == 0) 0 else if (SEG_LVL_SIGNED[j]) try br.su(bits + 1) else @intCast(try br.f(bits));
+                fh.seg_feature_data[i][j] = v;
+                fh.last_active_seg_id = @intCast(i);
+                if (j >= 5) fh.seg_id_preskip = true;
             }
         }
     }
+}
 
-    // delta_q_params() (§5.9.17)
-    if (fh.base_q_idx > 0) {
-        fh.delta_q_present = try br.boolBit();
+fn skipLoopFilterParams(sh: *const SeqHeader, br: *BitReader) !void {
+    const lf0 = try br.f(6);
+    const lf1 = try br.f(6);
+    if (!sh.mono_chrome and (lf0 != 0 or lf1 != 0)) {
+        _ = try br.f(6);
+        _ = try br.f(6);
     }
-    if (fh.delta_q_present) {
-        fh.delta_q_res = @intCast(try br.f(2));
-    }
-
-    // delta_lf_params() (§5.9.18)
-    if (fh.delta_q_present and !fh.allow_intrabc) {
-        fh.delta_lf_present = try br.boolBit();
-        if (fh.delta_lf_present) {
-            fh.delta_lf_res = @intCast(try br.f(2));
-            fh.delta_lf_multi = try br.boolBit();
+    _ = try br.f(3); // sharpness
+    const lf_delta_en = try br.boolBit();
+    if (lf_delta_en and try br.boolBit()) {
+        for (0..8) |_| {
+            if (try br.boolBit()) _ = try br.su(7);
+        }
+        for (0..2) |_| {
+            if (try br.boolBit()) _ = try br.su(7);
         }
     }
+}
 
-    // Skip loop_filter_params(), cdef_params(), lr_params() (not needed for thumbnail decode)
-    const coded_lossless = fh.isLossless(fh.base_q_idx) and !fh.segmentation_enabled;
-    if (!coded_lossless and !fh.allow_intrabc) {
-        // loop_filter_params()
-        _ = try br.f(6); // lf[0]
-        _ = try br.f(6); // lf[1]
+fn parseCdefParams(sh: *const SeqHeader, fh: *FrameHeader, br: *BitReader) !void {
+    if (!sh.enable_cdef) return;
+    _ = try br.f(2); // damping_minus_3
+    const cdef_bits: usize = @intCast(try br.f(2));
+    fh.cdef_bits = @intCast(cdef_bits);
+    const num_cdef: usize = @as(usize, 1) << @intCast(cdef_bits);
+    for (0..num_cdef) |_| {
+        _ = try br.f(4); // y_pri
+        _ = try br.f(2); // y_sec
         if (!sh.mono_chrome) {
-            // Note: we check if lf[0]>0 or lf[1]>0 — actually AV1 reads lf[2], lf[3] whenever num_planes > 1 && (lf[0] || lf[1])
-            // Re-read the 2 bits we just read? Let's save them cleanly!
-            br.bit_pos -= 12;
-            const lf0 = try br.f(6);
-            const lf1 = try br.f(6);
-            if (lf0 != 0 or lf1 != 0) {
-                _ = try br.f(6);
-                _ = try br.f(6);
-            }
-        }
-        _ = try br.f(3); // sharpness
-        const lf_delta_en = try br.boolBit();
-        if (lf_delta_en and try br.boolBit()) {
-            for (0..8) |_| {
-                if (try br.boolBit()) _ = try br.su(7);
-            }
-            for (0..2) |_| {
-                if (try br.boolBit()) _ = try br.su(7);
-            }
-        }
-
-        // cdef_params()
-        if (sh.enable_cdef) {
-            _ = try br.f(2); // damping_minus_3
-            const cdef_bits: usize = @intCast(try br.f(2));
-            fh.cdef_bits = @intCast(cdef_bits);
-            const num_cdef: usize = @as(usize, 1) << @intCast(cdef_bits);
-            for (0..num_cdef) |_| {
-                _ = try br.f(4); // y_pri
-                _ = try br.f(2); // y_sec
-                if (!sh.mono_chrome) {
-                    _ = try br.f(4); // uv_pri
-                    _ = try br.f(2); // uv_sec
-                }
-            }
-        }
-
-        // lr_params() (§5.9.20)
-        if (sh.enable_restoration) {
-            const num_planes: usize = if (sh.mono_chrome) 1 else 3;
-            var uses_lr = false;
-            var uses_chroma_lr = false;
-            const REMAP_LR_TYPE = [4]u2{ 0, 3, 1, 2 }; // raw -> 0=NONE, 3=SWITCHABLE, 1=WIENER, 2=SGRPROJ
-            for (0..num_planes) |p| {
-                const raw_t: u2 = @intCast(try br.f(2));
-                const t = REMAP_LR_TYPE[raw_t];
-                fh.lr_type[p] = t;
-                if (t != 0) {
-                    uses_lr = true;
-                    if (p > 0) uses_chroma_lr = true;
-                }
-            }
-            if (uses_lr) {
-                var lr_unit_shift: u4 = 0;
-                if (sh.use_128x128_superblock) {
-                    lr_unit_shift = @as(u4, @intFromBool(try br.boolBit())) + 1;
-                } else {
-                    lr_unit_shift = @intFromBool(try br.boolBit());
-                    if (lr_unit_shift == 1) {
-                        lr_unit_shift += @intFromBool(try br.boolBit());
-                    }
-                }
-                fh.lr_unit_size_log2[0] = 6 + lr_unit_shift;
-                var lr_uv_shift: u4 = 0;
-                if (sh.subsampling_x == 1 and sh.subsampling_y == 1 and uses_chroma_lr) {
-                    lr_uv_shift = @intFromBool(try br.boolBit());
-                }
-                fh.lr_unit_size_log2[1] = fh.lr_unit_size_log2[0] - lr_uv_shift;
-            }
+            _ = try br.f(4); // uv_pri
+            _ = try br.f(2); // uv_sec
         }
     }
+}
 
-    // read_tx_mode() (§5.9.21)
-    if (coded_lossless) {
-        fh.tx_mode = .only_4x4;
+fn parseLrParams(sh: *const SeqHeader, fh: *FrameHeader, br: *BitReader) !void {
+    if (!sh.enable_restoration) return;
+    const num_planes: usize = if (sh.mono_chrome) 1 else 3;
+    var uses_lr = false;
+    var uses_chroma_lr = false;
+    const REMAP_LR_TYPE = [4]u2{ 0, 3, 1, 2 }; // raw -> 0=NONE, 3=SWITCHABLE, 1=WIENER, 2=SGRPROJ
+    for (0..num_planes) |p| {
+        const raw_t: u2 = @intCast(try br.f(2));
+        const t = REMAP_LR_TYPE[raw_t];
+        fh.lr_type[p] = t;
+        if (t != 0) {
+            uses_lr = true;
+            if (p > 0) uses_chroma_lr = true;
+        }
+    }
+    if (!uses_lr) return;
+
+    var lr_unit_shift: u4 = 0;
+    if (sh.use_128x128_superblock) {
+        lr_unit_shift = @as(u4, @intFromBool(try br.boolBit())) + 1;
     } else {
-        fh.tx_mode = if (try br.boolBit()) .select else .largest;
+        lr_unit_shift = @intFromBool(try br.boolBit());
+        if (lr_unit_shift == 1) {
+            lr_unit_shift += @intFromBool(try br.boolBit());
+        }
     }
-
-    // reduced_tx_set
-    fh.reduced_tx_set = try br.boolBit();
-
-    // global_motion_params() omitted for intra-only frames
-    // film_grain_params() — not needed for thumbnails; byteAlign ends frame header before tile_group
-
-    // In AV1 OBU_FRAME, frame_header_obu() is followed by byte_alignment() (§5.9.1)
-    // Wait: film_grain_params() is present only when film_grain_params_present && show_frame
-    // Since we don't decode film grain, just byte-align right after skipping it if present!
-    if (sh.film_grain_params_present and fh.show_frame) {
-        try skipFilmGrainParams(sh, &br);
+    fh.lr_unit_size_log2[0] = 6 + lr_unit_shift;
+    var lr_uv_shift: u4 = 0;
+    if (sh.subsampling_x == 1 and sh.subsampling_y == 1 and uses_chroma_lr) {
+        lr_uv_shift = @intFromBool(try br.boolBit());
     }
-
-    br.byteAlign();
-    fh.header_bytes = br.byteOffset();
-    return fh;
+    fh.lr_unit_size_log2[1] = fh.lr_unit_size_log2[0] - lr_uv_shift;
 }
 
 fn parseTileInfo(sh: *const SeqHeader, fh: *FrameHeader, br: *BitReader) !void {

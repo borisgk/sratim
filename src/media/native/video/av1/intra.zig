@@ -1,4 +1,5 @@
 const std = @import("std");
+const common = @import("../common.zig");
 const tables = @import("tables.zig");
 
 pub const DC_PRED: u8 = 0;
@@ -16,10 +17,7 @@ pub const SMOOTH_H_PRED: u8 = 11;
 pub const PAETH_PRED: u8 = 12;
 pub const CFL_PRED: u8 = 13;
 
-inline fn clipSample(v: i32, bit_depth: u8) u16 {
-    const max_val: i32 = (@as(i32, 1) << @intCast(bit_depth)) - 1;
-    return @intCast(std.math.clamp(v, 0, max_val));
-}
+const clipSample = common.clipSample;
 
 pub const IntraParams = struct {
     mode: u8,
@@ -146,6 +144,387 @@ fn upsampleEdge(
     out[i * 2] = in[@intCast(in_base + last_idx)];
 }
 
+const ImplMode = enum { dc, dc_top, dc_left, dc_128, v, h, paeth, smooth, smooth_v, smooth_h, z1, z2, z3, filter };
+const EDGE_CENTER: usize = 132;
+
+fn resolveImplMode(p: IntraParams) struct { mode: ImplMode, angle: i32 } {
+    if (p.filter_intra_mode != null) {
+        return .{ .mode = .filter, .angle = 0 };
+    }
+    return switch (p.mode) {
+        DC_PRED => .{
+            .mode = if (p.has_left and p.has_top)
+                .dc
+            else if (p.has_top)
+                .dc_top
+            else if (p.has_left)
+                .dc_left
+            else
+                .dc_128,
+            .angle = 0,
+        },
+        PAETH_PRED => .{
+            .mode = if (p.has_left and p.has_top)
+                .paeth
+            else if (p.has_top)
+                .v
+            else if (p.has_left)
+                .h
+            else
+                .dc_128,
+            .angle = 0,
+        },
+        SMOOTH_PRED => .{ .mode = .smooth, .angle = 0 },
+        SMOOTH_V_PRED => .{ .mode = .smooth_v, .angle = 0 },
+        SMOOTH_H_PRED => .{ .mode = .smooth_h, .angle = 0 },
+        1...8 => blk: {
+            const angle = tables.INTRA_MODE_ANGLE[p.mode] + @as(i32, p.angle_delta) * 3;
+            const m: ImplMode = if (angle <= 90)
+                (if (angle < 90 and p.has_top) .z1 else .v)
+            else if (angle < 180)
+                .z2
+            else
+                (if (angle > 180 and p.has_left) .z3 else .h);
+            break :blk .{ .mode = m, .angle = angle };
+        },
+        else => .{ .mode = .dc_128, .angle = 0 },
+    };
+}
+
+/// Builds the unified dav1d-style edge buffer centered at `EDGE_CENTER`:
+///   edge[EDGE_CENTER]         = top-left (-1, -1)
+///   edge[EDGE_CENTER + 1 + i] = top[i]  for i = 0..w+h-1
+///   edge[EDGE_CENTER - 1 - i] = left[i] for i = 0..h+w-1
+fn buildIntraEdges(
+    plane: []const u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    bit_depth: u8,
+    p: IntraParams,
+    eff_mode: ImplMode,
+    edge: *[272]i32,
+) void {
+    const mid: i32 = @as(i32, 1) << @intCast(bit_depth - 1);
+    edge.* = @splat(mid);
+
+    const needs_left = switch (eff_mode) {
+        .dc, .dc_left, .h, .z2, .z3, .smooth, .smooth_v, .smooth_h, .paeth, .filter => true,
+        else => false,
+    };
+    const needs_top = switch (eff_mode) {
+        .dc, .dc_top, .v, .z1, .z2, .smooth, .smooth_v, .smooth_h, .paeth, .filter => true,
+        else => false,
+    };
+    const needs_tl = switch (eff_mode) {
+        .z1, .z2, .z3, .paeth, .filter => true,
+        else => false,
+    };
+
+    if (needs_left) {
+        if (p.has_left) {
+            const avail_l = @min(h, p.left_len);
+            for (0..avail_l) |i| {
+                edge[EDGE_CENTER - 1 - i] = plane[(y0 + i) * stride + (x0 - 1)];
+            }
+            const pad_val = if (avail_l > 0) edge[EDGE_CENTER - avail_l] else mid + 1;
+            for (avail_l..h) |i| {
+                edge[EDGE_CENTER - 1 - i] = pad_val;
+            }
+        } else {
+            const fill: i32 = if (p.has_top) plane[(y0 - 1) * stride + x0] else mid + 1;
+            for (0..h) |i| {
+                edge[EDGE_CENTER - 1 - i] = fill;
+            }
+        }
+        if (eff_mode == .z3) {
+            const bl_need = @min(w, h);
+            const bl_avail = if (p.has_left) @min(bl_need, p.bl_len) else 0;
+            for (0..bl_avail) |i| {
+                edge[EDGE_CENTER - 1 - h - i] = plane[(y0 + h + i) * stride + (x0 - 1)];
+            }
+            const pad_val = if (bl_avail > 0) edge[EDGE_CENTER - h - bl_avail] else edge[EDGE_CENTER - h];
+            for (bl_avail..bl_need) |i| {
+                edge[EDGE_CENTER - 1 - h - i] = pad_val;
+            }
+        }
+    }
+
+    if (needs_top) {
+        if (p.has_top) {
+            const avail_t = @min(w, p.top_len);
+            for (0..avail_t) |i| {
+                edge[EDGE_CENTER + 1 + i] = plane[(y0 - 1) * stride + (x0 + i)];
+            }
+            const pad_val = if (avail_t > 0) edge[EDGE_CENTER + avail_t] else mid - 1;
+            for (avail_t..w) |i| {
+                edge[EDGE_CENTER + 1 + i] = pad_val;
+            }
+        } else {
+            const fill: i32 = if (p.has_left) plane[y0 * stride + (x0 - 1)] else mid - 1;
+            for (0..w) |i| {
+                edge[EDGE_CENTER + 1 + i] = fill;
+            }
+        }
+        if (eff_mode == .z1) {
+            const tr_need = @min(w, h);
+            const tr_avail = if (p.has_top) @min(tr_need, p.tr_len) else 0;
+            for (0..tr_avail) |i| {
+                edge[EDGE_CENTER + 1 + w + i] = plane[(y0 - 1) * stride + (x0 + w + i)];
+            }
+            const pad_val = if (tr_avail > 0) edge[EDGE_CENTER + w + tr_avail] else edge[EDGE_CENTER + w];
+            for (tr_avail..tr_need) |i| {
+                edge[EDGE_CENTER + 1 + w + i] = pad_val;
+            }
+        }
+    }
+
+    if (needs_tl) {
+        if (p.has_left) {
+            edge[EDGE_CENTER] = if (p.has_top) plane[(y0 - 1) * stride + (x0 - 1)] else plane[y0 * stride + (x0 - 1)];
+        } else {
+            edge[EDGE_CENTER] = if (p.has_top) plane[(y0 - 1) * stride + x0] else mid;
+        }
+        if (eff_mode == .z2 and (w + h) >= 24 and p.enable_intra_edge_filter) {
+            edge[EDGE_CENTER] = ((edge[EDGE_CENTER - 1] + edge[EDGE_CENTER + 1]) * 5 + edge[EDGE_CENTER] * 6 + 8) >> 4;
+        }
+    }
+}
+
+fn predictFilterIntra(
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    max_val: i32,
+    fi_mode: u3,
+    edge: *const [272]i32,
+) void {
+    const taps = &tables.FILTER_INTRA_TAPS[fi_mode];
+    var tmp_block: [64 * 64]i32 = undefined;
+    var y: usize = 0;
+    while (y < h) : (y += 2) {
+        var x: usize = 0;
+        while (x < w) : (x += 4) {
+            const p0: i32 = if (y == 0) edge[EDGE_CENTER + x] else if (x == 0) edge[EDGE_CENTER - y] else tmp_block[(y - 1) * w + (x - 1)];
+            const p1: i32 = if (y == 0) edge[EDGE_CENTER + x + 1] else tmp_block[(y - 1) * w + x];
+            const p2: i32 = if (y == 0) edge[EDGE_CENTER + x + 2] else tmp_block[(y - 1) * w + x + 1];
+            const p3: i32 = if (y == 0) edge[EDGE_CENTER + x + 3] else tmp_block[(y - 1) * w + x + 2];
+            const p4: i32 = if (y == 0) edge[EDGE_CENTER + x + 4] else tmp_block[(y - 1) * w + x + 3];
+            const p5: i32 = if (x == 0) edge[EDGE_CENTER - (y + 1)] else tmp_block[y * w + (x - 1)];
+            const p6: i32 = if (x == 0) edge[EDGE_CENTER - (y + 2)] else tmp_block[(y + 1) * w + (x - 1)];
+            const ref = [7]i32{ p0, p1, p2, p3, p4, p5, p6 };
+            for (0..8) |i| {
+                var sum: i32 = 0;
+                for (0..7) |t| sum += @as(i32, taps[i][t]) * ref[t];
+                const val = std.math.clamp((sum + 8) >> 4, 0, max_val);
+                const py = y + (i >> 2);
+                const px = x + (i & 3);
+                tmp_block[py * w + px] = val;
+                plane[(y0 + py) * stride + (x0 + px)] = @intCast(val);
+            }
+        }
+    }
+}
+
+fn predictDirectionalZ1(
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    bit_depth: u8,
+    angle: i32,
+    p: IntraParams,
+    edge: *const [272]i32,
+) void {
+    var dx: i32 = tables.DR_INTRA_DERIVATIVE[@intCast(angle >> 1)];
+    var top_out: [128 + 128]i32 = undefined;
+    const upsample_above = p.enable_intra_edge_filter and getUpsample(w + h, 90 - angle, p.is_sm);
+    const fs_above: u2 = if (!upsample_above and p.enable_intra_edge_filter)
+        getFilterStrength(w + h, 90 - angle, p.is_sm)
+    else
+        0;
+    const top_slice: []const i32 = blk: {
+        if (upsample_above) {
+            upsampleEdge(&top_out, w + h, edge, @intCast(EDGE_CENTER + 1), -1, @intCast(w + @min(w, h)), bit_depth);
+            dx <<= 1;
+            break :blk top_out[0 .. 2 * (w + h) - 1];
+        } else if (fs_above > 0) {
+            filterEdge(&top_out, w + h, 0, w + h, edge, @intCast(EDGE_CENTER + 1), -1, @intCast(w + @min(w, h)), fs_above);
+            break :blk top_out[0 .. w + h];
+        } else {
+            break :blk edge[EDGE_CENTER + 1 ..];
+        }
+    };
+    const max_base_x: i32 = if (upsample_above)
+        @intCast(2 * (w + h) - 2)
+    else if (fs_above > 0)
+        @intCast(w + h - 1)
+    else
+        @intCast(w + @min(w, h) - 1);
+    const base_inc: i32 = if (upsample_above) 2 else 1;
+    var xpos: i32 = dx;
+    for (0..h) |y| {
+        const frac: i32 = xpos & 0x3E;
+        var base: i32 = xpos >> 6;
+        for (0..w) |x| {
+            if (base < max_base_x) {
+                const b: usize = @intCast(base);
+                const v = top_slice[b] * (64 - frac) + top_slice[b + 1] * frac;
+                plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
+            } else {
+                const fill = clipSample(top_slice[@intCast(max_base_x)], bit_depth);
+                @memset(plane[(y0 + y) * stride + x0 + x ..][0 .. w - x], fill);
+                break;
+            }
+            base += base_inc;
+        }
+        xpos += dx;
+    }
+}
+
+fn predictDirectionalZ2(
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    bit_depth: u8,
+    angle: i32,
+    p: IntraParams,
+    frame_w: usize,
+    frame_h: usize,
+    edge: *const [272]i32,
+) void {
+    const mid: i32 = @as(i32, 1) << @intCast(bit_depth - 1);
+    var dy: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((angle - 90) >> 1)];
+    var dx: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((180 - angle) >> 1)];
+    const upsample_left = p.enable_intra_edge_filter and getUpsample(w + h, 180 - angle, p.is_sm);
+    const upsample_above = p.enable_intra_edge_filter and getUpsample(w + h, angle - 90, p.is_sm);
+    const max_width: usize = frame_w -| x0;
+    const max_height: usize = frame_h -| y0;
+
+    var z2_edge: [260]i32 = @splat(mid);
+    const zc: usize = 128;
+
+    if (upsample_above) {
+        upsampleEdge(z2_edge[zc..], w + 1, edge, @intCast(EDGE_CENTER), 0, @intCast(w + 1), bit_depth);
+        dx <<= 1;
+    } else {
+        const fs = if (p.enable_intra_edge_filter) getFilterStrength(w + h, angle - 90, p.is_sm) else 0;
+        if (fs > 0) {
+            filterEdge(z2_edge[zc + 1 ..], w, 0, max_width, edge, @intCast(EDGE_CENTER + 1), -1, @intCast(w), fs);
+        } else {
+            @memcpy(z2_edge[zc + 1 .. zc + 1 + w], edge[EDGE_CENTER + 1 .. EDGE_CENTER + 1 + w]);
+        }
+    }
+    if (upsample_left) {
+        upsampleEdge(z2_edge[zc - h * 2 ..], h + 1, edge, @intCast(EDGE_CENTER - h), 0, @intCast(h + 1), bit_depth);
+        dy <<= 1;
+    } else {
+        const fs = if (p.enable_intra_edge_filter) getFilterStrength(w + h, 180 - angle, p.is_sm) else 0;
+        if (fs > 0) {
+            filterEdge(z2_edge[zc - h ..], h, h -| max_height, h, edge, @intCast(EDGE_CENTER - h), 0, @intCast(h + 1), fs);
+        } else {
+            @memcpy(z2_edge[zc - h .. zc], edge[EDGE_CENTER - h .. EDGE_CENTER]);
+        }
+    }
+    z2_edge[zc] = edge[EDGE_CENTER];
+
+    const base_inc_x: i32 = if (upsample_above) 2 else 1;
+    const left_off: usize = if (upsample_left) 2 else 1;
+    var xpos: i32 = ((@as(i32, 1) + @intFromBool(upsample_above)) << 6) - dx;
+    for (0..h) |y| {
+        var base_x: i32 = xpos >> 6;
+        const frac_x: i32 = xpos & 0x3E;
+        var ypos: i32 = (@as(i32, @intCast(y)) << (@as(u5, 6) + @intFromBool(upsample_left))) - dy;
+        for (0..w) |x| {
+            const v: i32 = if (base_x >= 0) blk: {
+                const bx: usize = @intCast(@as(isize, @intCast(zc)) + base_x);
+                break :blk z2_edge[bx] * (64 - frac_x) + z2_edge[bx + 1] * frac_x;
+            } else blk: {
+                const base_y: i32 = ypos >> 6;
+                const frac_y: i32 = ypos & 0x3E;
+                const idx0: usize = @intCast(@as(isize, @intCast(zc - left_off)) - base_y);
+                break :blk z2_edge[idx0] * (64 - frac_y) + z2_edge[idx0 - 1] * frac_y;
+            };
+            plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
+            base_x += base_inc_x;
+            ypos -= dy;
+        }
+        xpos -= dx;
+    }
+}
+
+fn predictDirectionalZ3(
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+    w: usize,
+    h: usize,
+    bit_depth: u8,
+    angle: i32,
+    p: IntraParams,
+    edge: *const [272]i32,
+) void {
+    var dy: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((270 - angle) >> 1)];
+    const upsample_left = p.enable_intra_edge_filter and getUpsample(w + h, angle - 180, p.is_sm);
+    var left_out: [128 + 128]i32 = undefined;
+    const filter_str: u2 = if (!upsample_left and p.enable_intra_edge_filter)
+        getFilterStrength(w + h, angle - 180, p.is_sm)
+    else
+        0;
+    const left_base: usize = blk: {
+        if (upsample_left) {
+            upsampleEdge(&left_out, w + h, edge, @intCast(EDGE_CENTER - (w + h)), @intCast(w -| h), @intCast(w + h + 1), bit_depth);
+            dy <<= 1;
+            break :blk 2 * (w + h) - 2;
+        } else if (filter_str > 0) {
+            filterEdge(&left_out, w + h, 0, w + h, edge, @intCast(EDGE_CENTER - (w + h)), @intCast(w -| h), @intCast(w + h + 1), filter_str);
+            break :blk w + h - 1;
+        } else {
+            break :blk EDGE_CENTER - 1;
+        }
+    };
+    const left_buf: []const i32 = if (upsample_left or filter_str > 0) &left_out else edge;
+    const max_base_y: i32 = if (upsample_left)
+        @intCast(2 * (w + h) - 2)
+    else if (filter_str > 0)
+        @intCast(w + h - 1)
+    else
+        @intCast(h + @min(w, h) - 1);
+    const base_inc: i32 = if (upsample_left) 2 else 1;
+    var ypos: i32 = dy;
+    for (0..w) |x| {
+        const frac: i32 = ypos & 0x3E;
+        var base: i32 = ypos >> 6;
+        for (0..h) |y| {
+            if (base < max_base_y) {
+                const idx0: usize = @intCast(@as(isize, @intCast(left_base)) - base);
+                const v = left_buf[idx0] * (64 - frac) + left_buf[idx0 - 1] * frac;
+                plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
+            } else {
+                const fill = clipSample(left_buf[@intCast(@as(isize, @intCast(left_base)) - max_base_y)], bit_depth);
+                var yy = y;
+                while (yy < h) : (yy += 1) {
+                    plane[(y0 + yy) * stride + (x0 + x)] = fill;
+                }
+                break;
+            }
+            base += base_inc;
+        }
+        ypos += dy;
+    }
+}
+
 /// Performs AV1 intra prediction for a `w x h` block at `(x0, y0)` into `plane`
 /// matching dav1d `dav1d_prepare_intra_edges` + `ipred_*_c`.
 pub fn predictIntra(
@@ -163,142 +542,13 @@ pub fn predictIntra(
     const mid: i32 = @as(i32, 1) << @intCast(bit_depth - 1);
     const max_val: i32 = (@as(i32, 1) << @intCast(bit_depth)) - 1;
 
-    // 1. Resolve effective mode (matching dav1d_prepare_intra_edges)
-    const ImplMode = enum { dc, dc_top, dc_left, dc_128, v, h, paeth, smooth, smooth_v, smooth_h, z1, z2, z3, filter };
-    var eff_mode: ImplMode = undefined;
-    var angle: i32 = 0;
+    const resolved = resolveImplMode(p);
+    const eff_mode = resolved.mode;
+    const angle = resolved.angle;
 
-    if (p.filter_intra_mode != null) {
-        eff_mode = .filter;
-    } else switch (p.mode) {
-        DC_PRED => {
-            eff_mode = if (p.has_left and p.has_top)
-                .dc
-            else if (p.has_top)
-                .dc_top
-            else if (p.has_left)
-                .dc_left
-            else
-                .dc_128;
-        },
-        PAETH_PRED => {
-            eff_mode = if (p.has_left and p.has_top)
-                .paeth
-            else if (p.has_top)
-                .v
-            else if (p.has_left)
-                .h
-            else
-                .dc_128;
-        },
-        SMOOTH_PRED => eff_mode = .smooth,
-        SMOOTH_V_PRED => eff_mode = .smooth_v,
-        SMOOTH_H_PRED => eff_mode = .smooth_h,
-        1...8 => {
-            angle = tables.INTRA_MODE_ANGLE[p.mode] + @as(i32, p.angle_delta) * 3;
-            if (angle <= 90) {
-                eff_mode = if (angle < 90 and p.has_top) .z1 else .v;
-            } else if (angle < 180) {
-                eff_mode = .z2;
-            } else {
-                eff_mode = if (angle > 180 and p.has_left) .z3 else .h;
-            }
-        },
-        else => eff_mode = .dc_128,
-    }
+    var edge: [272]i32 = undefined;
+    buildIntraEdges(plane, stride, x0, y0, w, h, bit_depth, p, eff_mode, &edge);
 
-    // 2. Build unified dav1d-style edge buffer centered at index `CENTER = 132`:
-    //    edge[CENTER]     = top-left (-1, -1)
-    //    edge[CENTER + 1 + i] = top[i] for i = 0..w+h-1
-    //    edge[CENTER - 1 - i] = left[i] for i = 0..h+w-1
-    const CENTER: usize = 132;
-    var edge: [272]i32 = @splat(mid);
-
-    const needs_left = switch (eff_mode) {
-        .dc, .dc_left, .h, .z2, .z3, .smooth, .smooth_v, .smooth_h, .paeth, .filter => true,
-        else => false,
-    };
-    const needs_top = switch (eff_mode) {
-        .dc, .dc_top, .v, .z1, .z2, .smooth, .smooth_v, .smooth_h, .paeth, .filter => true,
-        else => false,
-    };
-    const needs_tl = switch (eff_mode) {
-        .z1, .z2, .z3, .paeth, .filter => true,
-        else => false,
-    };
-    const needs_tr = (eff_mode == .z1);
-    const needs_bl = (eff_mode == .z3);
-
-    if (needs_left) {
-        if (p.has_left) {
-            const avail_l = @min(h, p.left_len);
-            for (0..avail_l) |i| {
-                edge[CENTER - 1 - i] = plane[(y0 + i) * stride + (x0 - 1)];
-            }
-            const pad_val = if (avail_l > 0) edge[CENTER - avail_l] else mid + 1;
-            for (avail_l..h) |i| {
-                edge[CENTER - 1 - i] = pad_val;
-            }
-        } else {
-            const fill: i32 = if (p.has_top) plane[(y0 - 1) * stride + x0] else mid + 1;
-            for (0..h) |i| {
-                edge[CENTER - 1 - i] = fill;
-            }
-        }
-        if (needs_bl) {
-            const bl_need = @min(w, h);
-            const bl_avail = if (p.has_left) @min(bl_need, p.bl_len) else 0;
-            for (0..bl_avail) |i| {
-                edge[CENTER - 1 - h - i] = plane[(y0 + h + i) * stride + (x0 - 1)];
-            }
-            const pad_val = if (bl_avail > 0) edge[CENTER - h - bl_avail] else edge[CENTER - h];
-            for (bl_avail..bl_need) |i| {
-                edge[CENTER - 1 - h - i] = pad_val;
-            }
-        }
-    }
-
-    if (needs_top) {
-        if (p.has_top) {
-            const avail_t = @min(w, p.top_len);
-            for (0..avail_t) |i| {
-                edge[CENTER + 1 + i] = plane[(y0 - 1) * stride + (x0 + i)];
-            }
-            const pad_val = if (avail_t > 0) edge[CENTER + avail_t] else mid - 1;
-            for (avail_t..w) |i| {
-                edge[CENTER + 1 + i] = pad_val;
-            }
-        } else {
-            const fill: i32 = if (p.has_left) plane[y0 * stride + (x0 - 1)] else mid - 1;
-            for (0..w) |i| {
-                edge[CENTER + 1 + i] = fill;
-            }
-        }
-        if (needs_tr) {
-            const tr_need = @min(w, h);
-            const tr_avail = if (p.has_top) @min(tr_need, p.tr_len) else 0;
-            for (0..tr_avail) |i| {
-                edge[CENTER + 1 + w + i] = plane[(y0 - 1) * stride + (x0 + w + i)];
-            }
-            const pad_val = if (tr_avail > 0) edge[CENTER + w + tr_avail] else edge[CENTER + w];
-            for (tr_avail..tr_need) |i| {
-                edge[CENTER + 1 + w + i] = pad_val;
-            }
-        }
-    }
-
-    if (needs_tl) {
-        if (p.has_left) {
-            edge[CENTER] = if (p.has_top) plane[(y0 - 1) * stride + (x0 - 1)] else plane[y0 * stride + (x0 - 1)];
-        } else {
-            edge[CENTER] = if (p.has_top) plane[(y0 - 1) * stride + x0] else mid;
-        }
-        if (eff_mode == .z2 and (w + h) >= 24 and p.enable_intra_edge_filter) {
-            edge[CENTER] = ((edge[CENTER - 1] + edge[CENTER + 1]) * 5 + edge[CENTER] * 6 + 8) >> 4;
-        }
-    }
-
-    // 3. Execute prediction mode
     switch (eff_mode) {
         .dc_128 => {
             const dc: u16 = @intCast(mid);
@@ -306,20 +556,20 @@ pub fn predictIntra(
         },
         .dc_top => {
             var sum: i32 = @intCast(w >> 1);
-            for (0..w) |i| sum += edge[CENTER + 1 + i];
+            for (0..w) |i| sum += edge[EDGE_CENTER + 1 + i];
             const dc: u16 = @intCast(sum >> @intCast(@ctz(w)));
             for (0..h) |y| @memset(plane[(y0 + y) * stride + x0 ..][0..w], dc);
         },
         .dc_left => {
             var sum: i32 = @intCast(h >> 1);
-            for (0..h) |i| sum += edge[CENTER - 1 - i];
+            for (0..h) |i| sum += edge[EDGE_CENTER - 1 - i];
             const dc: u16 = @intCast(sum >> @intCast(@ctz(h)));
             for (0..h) |y| @memset(plane[(y0 + y) * stride + x0 ..][0..w], dc);
         },
         .dc => {
             var sum: u32 = @intCast((w + h) >> 1);
-            for (0..w) |i| sum += @intCast(edge[CENTER + 1 + i]);
-            for (0..h) |i| sum += @intCast(edge[CENTER - 1 - i]);
+            for (0..w) |i| sum += @intCast(edge[EDGE_CENTER + 1 + i]);
+            for (0..h) |i| sum += @intCast(edge[EDGE_CENTER - 1 - i]);
             sum >>= @intCast(@ctz(w + h));
             if (w != h) {
                 if (bit_depth == 8) {
@@ -336,22 +586,22 @@ pub fn predictIntra(
         .v => {
             for (0..h) |y| {
                 for (0..w) |x| {
-                    plane[(y0 + y) * stride + (x0 + x)] = clipSample(edge[CENTER + 1 + x], bit_depth);
+                    plane[(y0 + y) * stride + (x0 + x)] = clipSample(edge[EDGE_CENTER + 1 + x], bit_depth);
                 }
             }
         },
         .h => {
             for (0..h) |y| {
-                const lv = clipSample(edge[CENTER - 1 - y], bit_depth);
+                const lv = clipSample(edge[EDGE_CENTER - 1 - y], bit_depth);
                 @memset(plane[(y0 + y) * stride + x0 ..][0..w], lv);
             }
         },
         .paeth => {
-            const tl = edge[CENTER];
+            const tl = edge[EDGE_CENTER];
             for (0..h) |y| {
-                const l = edge[CENTER - 1 - y];
+                const l = edge[EDGE_CENTER - 1 - y];
                 for (0..w) |x| {
-                    const t = edge[CENTER + 1 + x];
+                    const t = edge[EDGE_CENTER + 1 + x];
                     const base = l + t - tl;
                     const pl = @abs(base - l);
                     const pt = @abs(base - t);
@@ -362,15 +612,15 @@ pub fn predictIntra(
             }
         },
         .smooth => {
-            const w_top = edge[CENTER + w];
-            const w_left = edge[CENTER - h];
+            const w_top = edge[EDGE_CENTER + w];
+            const w_left = edge[EDGE_CENTER - h];
             const ws_w = tables.SM_WEIGHTS[w ..][0..w];
             const ws_h = tables.SM_WEIGHTS[h ..][0..h];
             for (0..h) |y| {
-                const l_y: i32 = edge[CENTER - 1 - y];
+                const l_y: i32 = edge[EDGE_CENTER - 1 - y];
                 const wh: i32 = ws_h[y];
                 for (0..w) |x| {
-                    const t_x: i32 = edge[CENTER + 1 + x];
+                    const t_x: i32 = edge[EDGE_CENTER + 1 + x];
                     const ww: i32 = ws_w[x];
                     const s = wh * t_x + (256 - wh) * w_left + ww * l_y + (256 - ww) * w_top;
                     plane[(y0 + y) * stride + (x0 + x)] = clipSample((s + 256) >> 9, bit_depth);
@@ -378,22 +628,22 @@ pub fn predictIntra(
             }
         },
         .smooth_v => {
-            const w_left = edge[CENTER - h];
+            const w_left = edge[EDGE_CENTER - h];
             const ws_h = tables.SM_WEIGHTS[h ..][0..h];
             for (0..h) |y| {
                 const wh: i32 = ws_h[y];
                 for (0..w) |x| {
-                    const t_x: i32 = edge[CENTER + 1 + x];
+                    const t_x: i32 = edge[EDGE_CENTER + 1 + x];
                     const s = wh * t_x + (256 - wh) * w_left;
                     plane[(y0 + y) * stride + (x0 + x)] = clipSample((s + 128) >> 8, bit_depth);
                 }
             }
         },
         .smooth_h => {
-            const w_top = edge[CENTER + w];
+            const w_top = edge[EDGE_CENTER + w];
             const ws_w = tables.SM_WEIGHTS[w ..][0..w];
             for (0..h) |y| {
-                const l_y: i32 = edge[CENTER - 1 - y];
+                const l_y: i32 = edge[EDGE_CENTER - 1 - y];
                 for (0..w) |x| {
                     const ww: i32 = ws_w[x];
                     const s = ww * l_y + (256 - ww) * w_top;
@@ -401,189 +651,10 @@ pub fn predictIntra(
                 }
             }
         },
-        .filter => {
-            const fi_mode = p.filter_intra_mode.?;
-            const taps = &tables.FILTER_INTRA_TAPS[fi_mode];
-            var tmp_block: [64 * 64]i32 = undefined;
-            var y: usize = 0;
-            while (y < h) : (y += 2) {
-                var x: usize = 0;
-                while (x < w) : (x += 4) {
-                    const p0: i32 = if (y == 0) edge[CENTER + x] else if (x == 0) edge[CENTER - y] else tmp_block[(y - 1) * w + (x - 1)];
-                    const p1: i32 = if (y == 0) edge[CENTER + x + 1] else tmp_block[(y - 1) * w + x];
-                    const p2: i32 = if (y == 0) edge[CENTER + x + 2] else tmp_block[(y - 1) * w + x + 1];
-                    const p3: i32 = if (y == 0) edge[CENTER + x + 3] else tmp_block[(y - 1) * w + x + 2];
-                    const p4: i32 = if (y == 0) edge[CENTER + x + 4] else tmp_block[(y - 1) * w + x + 3];
-                    const p5: i32 = if (x == 0) edge[CENTER - (y + 1)] else tmp_block[y * w + (x - 1)];
-                    const p6: i32 = if (x == 0) edge[CENTER - (y + 2)] else tmp_block[(y + 1) * w + (x - 1)];
-                    const ref = [7]i32{ p0, p1, p2, p3, p4, p5, p6 };
-                    for (0..8) |i| {
-                        var sum: i32 = 0;
-                        for (0..7) |t| sum += @as(i32, taps[i][t]) * ref[t];
-                        const val = std.math.clamp((sum + 8) >> 4, 0, max_val);
-                        const py = y + (i >> 2);
-                        const px = x + (i & 3);
-                        tmp_block[py * w + px] = val;
-                        plane[(y0 + py) * stride + (x0 + px)] = @intCast(val);
-                    }
-                }
-            }
-        },
-        .z1 => {
-            var dx: i32 = tables.DR_INTRA_DERIVATIVE[@intCast(angle >> 1)];
-            var top_out: [128 + 128]i32 = undefined;
-            const top_slice: []const i32 = blk: {
-                const upsample_above = p.enable_intra_edge_filter and getUpsample(w + h, 90 - angle, p.is_sm);
-                if (upsample_above) {
-                    upsampleEdge(&top_out, w + h, &edge, @intCast(CENTER + 1), -1, @intCast(w + @min(w, h)), bit_depth);
-                    dx <<= 1;
-                    break :blk top_out[0 .. 2 * (w + h) - 1];
-                } else {
-                    const fs = if (p.enable_intra_edge_filter) getFilterStrength(w + h, 90 - angle, p.is_sm) else 0;
-                    if (fs > 0) {
-                        filterEdge(&top_out, w + h, 0, w + h, &edge, @intCast(CENTER + 1), -1, @intCast(w + @min(w, h)), fs);
-                        break :blk top_out[0 .. w + h];
-                    } else {
-                        break :blk edge[CENTER + 1 ..];
-                    }
-                }
-            };
-            const upsample_above = p.enable_intra_edge_filter and getUpsample(w + h, 90 - angle, p.is_sm);
-            const max_base_x: i32 = if (upsample_above)
-                @intCast(2 * (w + h) - 2)
-            else if (p.enable_intra_edge_filter and getFilterStrength(w + h, 90 - angle, p.is_sm) > 0)
-                @intCast(w + h - 1)
-            else
-                @intCast(w + @min(w, h) - 1);
-            const base_inc: i32 = if (upsample_above) 2 else 1;
-            var xpos: i32 = dx;
-            for (0..h) |y| {
-                const frac: i32 = xpos & 0x3E;
-                var base: i32 = xpos >> 6;
-                for (0..w) |x| {
-                    if (base < max_base_x) {
-                        const b: usize = @intCast(base);
-                        const v = top_slice[b] * (64 - frac) + top_slice[b + 1] * frac;
-                        plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
-                    } else {
-                        const fill = clipSample(top_slice[@intCast(max_base_x)], bit_depth);
-                        @memset(plane[(y0 + y) * stride + x0 + x ..][0 .. w - x], fill);
-                        break;
-                    }
-                    base += base_inc;
-                }
-                xpos += dx;
-            }
-        },
-        .z2 => {
-            var dy: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((angle - 90) >> 1)];
-            var dx: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((180 - angle) >> 1)];
-            const upsample_left = p.enable_intra_edge_filter and getUpsample(w + h, 180 - angle, p.is_sm);
-            const upsample_above = p.enable_intra_edge_filter and getUpsample(w + h, angle - 90, p.is_sm);
-            const max_width: usize = frame_w -| x0;
-            const max_height: usize = frame_h -| y0;
-
-            var z2_edge: [260]i32 = @splat(mid);
-            const zc: usize = 128;
-
-            if (upsample_above) {
-                upsampleEdge(z2_edge[zc..], w + 1, &edge, @intCast(CENTER), 0, @intCast(w + 1), bit_depth);
-                dx <<= 1;
-            } else {
-                const fs = if (p.enable_intra_edge_filter) getFilterStrength(w + h, angle - 90, p.is_sm) else 0;
-                if (fs > 0) {
-                    filterEdge(z2_edge[zc + 1 ..], w, 0, max_width, &edge, @intCast(CENTER + 1), -1, @intCast(w), fs);
-                } else {
-                    @memcpy(z2_edge[zc + 1 .. zc + 1 + w], edge[CENTER + 1 .. CENTER + 1 + w]);
-                }
-            }
-            if (upsample_left) {
-                upsampleEdge(z2_edge[zc - h * 2 ..], h + 1, &edge, @intCast(CENTER - h), 0, @intCast(h + 1), bit_depth);
-                dy <<= 1;
-            } else {
-                const fs = if (p.enable_intra_edge_filter) getFilterStrength(w + h, 180 - angle, p.is_sm) else 0;
-                if (fs > 0) {
-                    filterEdge(z2_edge[zc - h ..], h, h -| max_height, h, &edge, @intCast(CENTER - h), 0, @intCast(h + 1), fs);
-                } else {
-                    @memcpy(z2_edge[zc - h .. zc], edge[CENTER - h .. CENTER]);
-                }
-            }
-            z2_edge[zc] = edge[CENTER];
-
-            const base_inc_x: i32 = if (upsample_above) 2 else 1;
-            const left_off: usize = if (upsample_left) 2 else 1;
-            var xpos: i32 = ((@as(i32, 1) + @intFromBool(upsample_above)) << 6) - dx;
-            for (0..h) |y| {
-                var base_x: i32 = xpos >> 6;
-                const frac_x: i32 = xpos & 0x3E;
-                var ypos: i32 = (@as(i32, @intCast(y)) << (@as(u5, 6) + @intFromBool(upsample_left))) - dy;
-                for (0..w) |x| {
-                    const v: i32 = if (base_x >= 0) blk: {
-                        const bx: usize = @intCast(@as(isize, @intCast(zc)) + base_x);
-                        break :blk z2_edge[bx] * (64 - frac_x) + z2_edge[bx + 1] * frac_x;
-                    } else blk: {
-                        const base_y: i32 = ypos >> 6;
-                        const frac_y: i32 = ypos & 0x3E;
-                        const idx0: usize = @intCast(@as(isize, @intCast(zc - left_off)) - base_y);
-                        break :blk z2_edge[idx0] * (64 - frac_y) + z2_edge[idx0 - 1] * frac_y;
-                    };
-                    plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
-                    base_x += base_inc_x;
-                    ypos -= dy;
-                }
-                xpos -= dx;
-            }
-        },
-        .z3 => {
-            var dy: i32 = tables.DR_INTRA_DERIVATIVE[@intCast((270 - angle) >> 1)];
-            const upsample_left = p.enable_intra_edge_filter and getUpsample(w + h, angle - 180, p.is_sm);
-            var left_out: [128 + 128]i32 = undefined;
-            const filter_str: u2 = if (!upsample_left and p.enable_intra_edge_filter)
-                getFilterStrength(w + h, angle - 180, p.is_sm)
-            else
-                0;
-            const left_base: usize = blk: {
-                if (upsample_left) {
-                    upsampleEdge(&left_out, w + h, &edge, @intCast(CENTER - (w + h)), @intCast(w -| h), @intCast(w + h + 1), bit_depth);
-                    dy <<= 1;
-                    break :blk 2 * (w + h) - 2;
-                } else if (filter_str > 0) {
-                    filterEdge(&left_out, w + h, 0, w + h, &edge, @intCast(CENTER - (w + h)), @intCast(w -| h), @intCast(w + h + 1), filter_str);
-                    break :blk w + h - 1;
-                } else {
-                    break :blk CENTER - 1;
-                }
-            };
-            const left_buf: []const i32 = if (upsample_left or filter_str > 0) &left_out else &edge;
-            const max_base_y: i32 = if (upsample_left)
-                @intCast(2 * (w + h) - 2)
-            else if (filter_str > 0)
-                @intCast(w + h - 1)
-            else
-                @intCast(h + @min(w, h) - 1);
-            const base_inc: i32 = if (upsample_left) 2 else 1;
-            var ypos: i32 = dy;
-            for (0..w) |x| {
-                const frac: i32 = ypos & 0x3E;
-                var base: i32 = ypos >> 6;
-                for (0..h) |y| {
-                    if (base < max_base_y) {
-                        const idx0: usize = @intCast(@as(isize, @intCast(left_base)) - base);
-                        const v = left_buf[idx0] * (64 - frac) + left_buf[idx0 - 1] * frac;
-                        plane[(y0 + y) * stride + (x0 + x)] = clipSample((v + 32) >> 6, bit_depth);
-                    } else {
-                        const fill = clipSample(left_buf[@intCast(@as(isize, @intCast(left_base)) - max_base_y)], bit_depth);
-                        var yy = y;
-                        while (yy < h) : (yy += 1) {
-                            plane[(y0 + yy) * stride + (x0 + x)] = fill;
-                        }
-                        break;
-                    }
-                    base += base_inc;
-                }
-                ypos += dy;
-            }
-        },
+        .filter => predictFilterIntra(plane, stride, x0, y0, w, h, max_val, p.filter_intra_mode.?, &edge),
+        .z1 => predictDirectionalZ1(plane, stride, x0, y0, w, h, bit_depth, angle, p, &edge),
+        .z2 => predictDirectionalZ2(plane, stride, x0, y0, w, h, bit_depth, angle, p, frame_w, frame_h, &edge),
+        .z3 => predictDirectionalZ3(plane, stride, x0, y0, w, h, bit_depth, angle, p, &edge),
     }
 }
 

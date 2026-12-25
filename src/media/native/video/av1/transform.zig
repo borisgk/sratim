@@ -1,17 +1,15 @@
 const std = @import("std");
+const common = @import("../common.zig");
 const tables = @import("tables.zig");
+
+const clipSample = common.clipSample;
 
 inline fn clip(v: i32, min_v: i32, max_v: i32) i32 {
     return std.math.clamp(v, min_v, max_v);
 }
 
-inline fn clipSample(v: i32, bit_depth: u8) u16 {
-    const max_val: i32 = (@as(i32, 1) << @intCast(bit_depth)) - 1;
-    return @intCast(std.math.clamp(v, 0, max_val));
-}
-
 /// AV1 1D inverse DCT-4 (matching dav1d `inv_dct4_1d_internal_c`).
-fn invDct4(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
+fn invDct4(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime tx64: bool) void {
     const in0 = c[0 * stride];
     const in1 = c[1 * stride];
     var t0: i32 = undefined;
@@ -37,7 +35,7 @@ fn invDct4(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
     c[3 * stride] = clip(t0 - t3, min_v, max_v);
 }
 
-fn invDct8(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
+fn invDct8(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime tx64: bool) void {
     invDct4(c, stride << 1, min_v, max_v, tx64);
     const in1 = c[1 * stride];
     const in3 = c[3 * stride];
@@ -79,7 +77,7 @@ fn invDct8(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
     c[7 * stride] = clip(t0 - t7, min_v, max_v);
 }
 
-fn invDct16(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
+fn invDct16(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime tx64: bool) void {
     invDct8(c, stride << 1, min_v, max_v, tx64);
     const in1 = c[1 * stride];
     const in3 = c[3 * stride];
@@ -171,7 +169,7 @@ fn invDct16(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
     c[15 * stride] = clip(t0 - t15a, min_v, max_v);
 }
 
-fn invDct32(c: []i32, stride: usize, min_v: i32, max_v: i32, tx64: bool) void {
+fn invDct32(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime tx64: bool) void {
     invDct16(c, stride << 1, min_v, max_v, tx64);
     const in1 = c[1 * stride];
     const in3 = c[3 * stride];
@@ -723,7 +721,7 @@ fn invDct64(c: []i32, stride: usize, min_v: i32, max_v: i32) void {
     c[63 * stride] = clip(t0 - t63a, min_v, max_v);
 }
 
-fn invAdst4(c: []i32, stride: usize, flip: bool) void {
+fn invAdst4(c: []i32, stride: usize, comptime flip: bool) void {
     const in0 = c[0 * stride];
     const in1 = c[1 * stride];
     const in2 = c[2 * stride];
@@ -745,7 +743,7 @@ fn invAdst4(c: []i32, stride: usize, flip: bool) void {
     }
 }
 
-fn invAdst8(c: []i32, stride: usize, min_v: i32, max_v: i32, flip: bool) void {
+fn invAdst8(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime flip: bool) void {
     const in0 = c[0 * stride];
     const in1 = c[1 * stride];
     const in2 = c[2 * stride];
@@ -797,7 +795,7 @@ fn invAdst8(c: []i32, stride: usize, min_v: i32, max_v: i32, flip: bool) void {
     }
 }
 
-fn invAdst16(c: []i32, stride: usize, min_v: i32, max_v: i32, flip: bool) void {
+fn invAdst16(c: []i32, stride: usize, min_v: i32, max_v: i32, comptime flip: bool) void {
     const in0 = c[0 * stride];
     const in1 = c[1 * stride];
     const in2 = c[2 * stride];
@@ -1018,14 +1016,33 @@ pub fn dequantAndInvTransformAdd(
     y0: usize,
 ) void {
     if (eob == 0) return;
+    switch (bit_depth) {
+        8 => dequantAndInvTransformAddImpl(8, coeffs, tx_size, tx_type, qidx, is_dc_delta, is_ac_delta, plane, stride, x0, y0),
+        10 => dequantAndInvTransformAddImpl(10, coeffs, tx_size, tx_type, qidx, is_dc_delta, is_ac_delta, plane, stride, x0, y0),
+        else => dequantAndInvTransformAddImpl(8, coeffs, tx_size, tx_type, qidx, is_dc_delta, is_ac_delta, plane, stride, x0, y0),
+    }
+}
 
+fn dequantAndInvTransformAddImpl(
+    comptime bit_depth: u8,
+    coeffs: []const i32,
+    tx_size: u5,
+    tx_type: u8,
+    qidx: u8,
+    is_dc_delta: i32,
+    is_ac_delta: i32,
+    plane: []u16,
+    stride: usize,
+    x0: usize,
+    y0: usize,
+) void {
     const info = tables.TXFM_INFO[tx_size];
-    const w: usize = info.w4 * 4;
-    const h: usize = info.h4 * 4;
+    const w: usize = @as(usize, info.w4) * 4;
+    const h: usize = @as(usize, info.h4) * 4;
     const cw: usize = @min(w, 32);
     const ch: usize = @min(h, 32);
 
-    const bd_idx: usize = if (bit_depth == 10) 1 else 0;
+    const bd_idx: usize = comptime if (bit_depth == 10) 1 else 0;
     const dc_q_idx: usize = @intCast(std.math.clamp(@as(i32, qidx) + is_dc_delta, 0, 255));
     const ac_q_idx: usize = @intCast(std.math.clamp(@as(i32, qidx) + is_ac_delta, 0, 255));
     const dq_dc: i64 = tables.DQ_TBL[bd_idx][dc_q_idx][0];
@@ -1041,9 +1058,10 @@ pub fn dequantAndInvTransformAdd(
     const dq_shift: u6 = @intCast(@max(0, @as(i32, info.ctx) - 2));
 
     // 2D working buffer (max 64x64 = 4096) in row-major [y * w + x]
-    var buf: [4096]i32 = @splat(0);
-    const coeff_max: i64 = (@as(i64, 1) << @intCast(bit_depth + 7)) - 1;
-    const coeff_min: i64 = -coeff_max - 1;
+    var buf: [4096]i32 = undefined;
+    @memset(buf[0 .. w * h], 0);
+    const coeff_max: i64 = comptime (@as(i64, 1) << (bit_depth + 7)) - 1;
+    const coeff_min: i64 = comptime -coeff_max - 1;
 
     // Fill & dequantize into buf[0..h][0..w]
     for (0..ch) |y| {
@@ -1083,23 +1101,29 @@ pub fn dequantAndInvTransformAdd(
     }
 
     const row_shift: u5 = ROW_SHIFT[tx_size];
-    const bd_shift: i32 = @intCast(bit_depth);
-    const row_min: i32 = -(@as(i32, 1) << @intCast(bd_shift + 7));
-    const row_max: i32 = ~row_min;
-    const col_min: i32 = if (bit_depth == 8) -32768 else -(@as(i32, 1) << @intCast(bd_shift + 5));
-    const col_max: i32 = ~col_min;
+    const row_min: i32 = comptime -(@as(i32, 1) << (bit_depth + 7));
+    const row_max: i32 = comptime ~row_min;
+    const col_min: i32 = comptime if (bit_depth == 8) -32768 else -(@as(i32, 1) << (bit_depth + 5));
+    const col_max: i32 = comptime ~col_min;
 
     const kinds = TX1D_TYPES[@min(tx_type, 15)];
     const h_kind = kinds[1];
     const v_kind = kinds[0];
 
-    // Pass 1: Horizontal (rows 0..ch)
+    // Pass 1: Horizontal (rows 0..ch) with vectorized shift+clip
     const r_rnd: i32 = if (row_shift > 0) @as(i32, 1) << (row_shift - 1) else 0;
+    const V4 = @Vector(4, i32);
+    const v_rnd: V4 = @splat(r_rnd);
+    const v_rsh: @Vector(4, u5) = @splat(row_shift);
+    const v_cmin: V4 = @splat(col_min);
+    const v_cmax: V4 = @splat(col_max);
     for (0..ch) |y| {
         const row = buf[y * w ..];
         run1d(h_kind, w, row, 1, row_min, row_max);
-        for (0..w) |x| {
-            row[x] = clip((row[x] + r_rnd) >> row_shift, col_min, col_max);
+        var x: usize = 0;
+        while (x + 4 <= w) : (x += 4) {
+            const v: V4 = row[x..][0..4].*;
+            row[x..][0..4].* = std.math.clamp((v + v_rnd) >> v_rsh, v_cmin, v_cmax);
         }
     }
 
