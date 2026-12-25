@@ -76,7 +76,9 @@ pub const HevcSps = struct {
     log2_max_pcm_cb_size: u5 = 5,
     pcm_loop_filter_disabled_flag: bool = false,
     num_short_term_ref_pic_sets: u32 = 0,
+    st_rps_num_delta_pocs: [65]u32 = @splat(0),
     long_term_ref_pics_present_flag: bool = false,
+    num_long_term_ref_pics_sps: u32 = 0,
     sps_temporal_mvp_enabled_flag: bool = false,
     strong_intra_smoothing_enabled_flag: bool = false,
 
@@ -218,34 +220,44 @@ fn skipScalingListData(br: *BitReader) !void {
     }
 }
 
-fn skipShortTermRefPicSets(br: *BitReader, num_st_rps: usize) !void {
-    var num_delta_pocs: [65]u32 = @splat(0);
-    for (0..num_st_rps) |st_idx| {
-        const inter_pred = if (st_idx != 0) (try br.readBit()) != 0 else false;
-        if (inter_pred) {
-            _ = try br.readBit(); // delta_rps_sign
-            _ = try br.readUe(); // abs_delta_rps_minus1
-            const ref_num = num_delta_pocs[st_idx - 1];
-            var cur_num: u32 = 0;
-            for (0..ref_num + 1) |_| {
-                const used = (try br.readBit()) != 0;
-                const use_delta = if (!used) (try br.readBit()) != 0 else true;
-                if (used or use_delta) cur_num += 1;
-            }
-            num_delta_pocs[st_idx] = cur_num;
-        } else {
-            const num_neg = try br.readUe();
-            const num_pos = try br.readUe();
-            for (0..num_neg) |_| {
-                _ = try br.readUe();
-                _ = try br.readBit();
-            }
-            for (0..num_pos) |_| {
-                _ = try br.readUe();
-                _ = try br.readBit();
-            }
-            num_delta_pocs[st_idx] = num_neg + num_pos;
+/// Skips an ITU-T H.265 §7.3.7 `st_ref_pic_set(stRpsIdx)` structure and records
+/// `num_delta_pocs[st_rps_idx]` so subsequent inter-predicted RPS entries can reference it.
+pub fn skipShortTermRefPicSet(
+    br: *BitReader,
+    st_rps_idx: usize,
+    num_st_rps: usize,
+    num_delta_pocs: *[65]u32,
+) !void {
+    if (st_rps_idx > 64) return error.InvalidRps;
+    const inter_pred = if (st_rps_idx != 0) (try br.readBit()) != 0 else false;
+    if (inter_pred) {
+        const delta_idx_minus1: usize = if (st_rps_idx == num_st_rps) @intCast(try br.readUe()) else 0;
+        if (delta_idx_minus1 >= st_rps_idx) return error.InvalidRps;
+        const ref_rps_idx = st_rps_idx - 1 - delta_idx_minus1;
+        _ = try br.readBit(); // delta_rps_sign
+        _ = try br.readUe(); // abs_delta_rps_minus1
+        const ref_num = num_delta_pocs[ref_rps_idx];
+        if (ref_num > 64) return error.InvalidRps;
+        var cur_num: u32 = 0;
+        for (0..ref_num + 1) |_| {
+            const used = (try br.readBit()) != 0;
+            const use_delta = if (!used) (try br.readBit()) != 0 else true;
+            if (used or use_delta) cur_num += 1;
         }
+        num_delta_pocs[st_rps_idx] = cur_num;
+    } else {
+        const num_neg = try br.readUe();
+        const num_pos = try br.readUe();
+        if (num_neg > 64 or num_pos > 64) return error.InvalidRps;
+        for (0..num_neg) |_| {
+            _ = try br.readUe(); // delta_poc_s0_minus1
+            _ = try br.readBit(); // used_by_curr_pic_s0_flag
+        }
+        for (0..num_pos) |_| {
+            _ = try br.readUe(); // delta_poc_s1_minus1
+            _ = try br.readBit(); // used_by_curr_pic_s1_flag
+        }
+        num_delta_pocs[st_rps_idx] = num_neg + num_pos;
     }
 }
 
@@ -321,11 +333,16 @@ pub fn parseSpsEbsp(allocator: std.mem.Allocator, ebsp: []const u8) !HevcSps {
 
     sps.num_short_term_ref_pic_sets = try br.readUe();
     if (sps.num_short_term_ref_pic_sets > 64) return error.InvalidSps;
-    try skipShortTermRefPicSets(&br, @intCast(sps.num_short_term_ref_pic_sets));
+    const num_st_rps: usize = @intCast(sps.num_short_term_ref_pic_sets);
+    for (0..num_st_rps) |st_idx| {
+        try skipShortTermRefPicSet(&br, st_idx, num_st_rps, &sps.st_rps_num_delta_pocs);
+    }
 
     sps.long_term_ref_pics_present_flag = (try br.readBit()) != 0;
     if (sps.long_term_ref_pics_present_flag) {
         const num_lt = try br.readUe();
+        if (num_lt > 32) return error.InvalidSps;
+        sps.num_long_term_ref_pics_sps = num_lt;
         for (0..num_lt) |_| {
             _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
             _ = try br.readBit();
@@ -468,4 +485,40 @@ pub fn rbspFromEbspWithMap(allocator: std.mem.Allocator, ebsp: []const u8) !Rbsp
         .ebsp_to_rbsp = ebsp_to_rbsp,
         .rbsp_to_ebsp = r2e_slice,
     };
+}
+
+test "skipShortTermRefPicSet skips inline CRA and inter-predicted RPS" {
+    // Bit stream matching Вальпургиева ночь Юго-Запад.mkv CRA (st_rps_idx == 0, num_st_rps == 0):
+    // num_neg=4 (00101), num_pos=0 (1),
+    // s0[0]: delta=2 (011), used=0 (0)
+    // s0[1]: delta=0 (1), used=0 (0)
+    // s0[2]: delta=1 (010), used=0 (0)
+    // s0[3]: delta=0 (1), used=0 (0)
+    // Total = 5 + 1 + 3 + 1 + 1 + 1 + 3 + 1 + 1 + 1 = 18 bits, followed by marker bit 1
+    // Bits: 00101 1 011 0 1 0 010 0 1 0 | 1 00000
+    // Bytes: 00101101 (0x2D), 10100100 (0xA4), 10100000 (0xA0)
+    const inline_bytes = [_]u8{ 0x2D, 0xA4, 0xA0 };
+    var br1 = BitReader.init(&inline_bytes);
+    var num_delta_pocs1: [65]u32 = @splat(0);
+    try skipShortTermRefPicSet(&br1, 0, 0, &num_delta_pocs1);
+    try std.testing.expectEqual(@as(u32, 4), num_delta_pocs1[0]);
+    try std.testing.expectEqual(@as(u1, 1), try br1.readBit());
+
+    // Inter-predicted RPS in slice header (st_rps_idx == 2 == num_st_rps, referencing idx 0):
+    // inter_pred=1 (1), delta_idx_minus1=1 (010), delta_rps_sign=0 (0), abs_delta_rps_minus1=0 (1),
+    // ref_num = num_delta_pocs[0] = 2 -> 3 entries:
+    //   [0]: used=1 (1)
+    //   [1]: used=0 (0), use_delta=1 (1)
+    //   [2]: used=0 (0), use_delta=0 (0)
+    // Followed by marker bit 1
+    // Bits: 1 010 0 1 1 01 00 1 000
+    // Bytes: 10100110 (0xA6), 10010000 (0x90)
+    const inter_bytes = [_]u8{ 0xA6, 0x90 };
+    var br2 = BitReader.init(&inter_bytes);
+    var num_delta_pocs2: [65]u32 = @splat(0);
+    num_delta_pocs2[0] = 2;
+    num_delta_pocs2[1] = 1;
+    try skipShortTermRefPicSet(&br2, 2, 2, &num_delta_pocs2);
+    try std.testing.expectEqual(@as(u32, 2), num_delta_pocs2[2]);
+    try std.testing.expectEqual(@as(u1, 1), try br2.readBit());
 }

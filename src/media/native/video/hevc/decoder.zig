@@ -977,21 +977,28 @@ pub fn decodeIframe(
                 _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
                 const st_rps_sps = (try br.readBit()) != 0;
                 if (!st_rps_sps) {
-                    // Inline short_term_ref_pic_set (simplified skip for CRA/I-slice)
-                    return error.UnsupportedInlineRps;
+                    var num_delta_pocs = sps.st_rps_num_delta_pocs;
+                    const num_st: usize = @intCast(sps.num_short_term_ref_pic_sets);
+                    try ps_mod.skipShortTermRefPicSet(&br, num_st, num_st, &num_delta_pocs);
                 } else if (sps.num_short_term_ref_pic_sets > 1) {
                     const bits = ceilLog2(@intCast(sps.num_short_term_ref_pic_sets));
                     if (bits > 0) try br.skipBits(bits);
                 }
                 if (sps.long_term_ref_pics_present_flag) {
-                    const num_lt_sps = if (sps.num_short_term_ref_pic_sets > 0) try br.readUe() else 0;
-                    const num_lt_pics = try br.readUe();
+                    const num_lt_sps: usize = if (sps.num_long_term_ref_pics_sps > 0) @intCast(try br.readUe()) else 0;
+                    const num_lt_pics: usize = @intCast(try br.readUe());
+                    if (num_lt_sps + num_lt_pics > 64) return error.InvalidRps;
+                    const lt_idx_bits = ceilLog2(@intCast(sps.num_long_term_ref_pics_sps));
                     for (0..num_lt_sps + num_lt_pics) |i| {
-                        if (i >= num_lt_sps) {
+                        if (i < num_lt_sps) {
+                            if (sps.num_long_term_ref_pics_sps > 1 and lt_idx_bits > 0) {
+                                try br.skipBits(lt_idx_bits); // lt_idx_sps[i]
+                            }
+                        } else {
                             _ = try br.readBits(@intCast(sps.log2_max_pic_order_cnt_lsb));
-                            _ = try br.readBit();
+                            _ = try br.readBit(); // used_by_curr_pic_lt_flag[i]
                         }
-                        if (try br.readBit() == 1) _ = try br.readUe();
+                        if (try br.readBit() == 1) _ = try br.readUe(); // delta_poc_msb_cycle_lt[i]
                     }
                 }
                 if (sps.sps_temporal_mvp_enabled_flag) _ = try br.readBit();

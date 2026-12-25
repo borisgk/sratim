@@ -12,7 +12,7 @@ pub const TargetAspect = scaler.TargetAspect;
 
 /// Bump this version whenever new codecs (e.g. Phase 2 AV1) or improved selection
 /// algorithms are added so items that previously failed are retried automatically.
-pub const CURRENT_THUMB_VERSION: u8 = 6;
+pub const CURRENT_THUMB_VERSION: u8 = 7;
 
 pub const DEFAULT_SAMPLE_COUNT: usize = 10;
 pub const DEFAULT_JPEG_QUALITY: u8 = 82;

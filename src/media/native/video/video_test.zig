@@ -272,3 +272,32 @@ test "Video AV1 10-bit (thumb_av1_10bit.mkv) pixel accuracy vs FFmpeg" {
     try std.testing.expect(m.psnr_y > 38.0);
     try std.testing.expect(m.corr_y > 0.995);
 }
+
+test "Video HEVC Main 10 open-GOP CRA (inline RPS) decodes & thumbnails" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const cwd = std.Io.Dir.cwd();
+
+    var sampled = try sampler.sampleKeyframes(allocator, io, "tests/fixtures/thumb_hevc_cra_main10.mkv", 4);
+    defer sampled.deinit(allocator);
+    try std.testing.expectEqual(sampler.VideoCodec.hevc, sampled.codec);
+    try std.testing.expect(sampled.packets.len >= 1);
+
+    // Ensure every sampled keyframe (including open-GOP CRA nal_unit_type=21 with inline RPS) decodes cleanly.
+    for (sampled.packets) |pkt| {
+        var frame = try hevc.decodeIframe(allocator, sampled.extradata, pkt);
+        defer frame.deinit(allocator);
+        try std.testing.expectEqual(@as(usize, 320), frame.width);
+        try std.testing.expectEqual(@as(usize, 180), frame.height);
+        try std.testing.expectEqual(@as(u8, 10), frame.bit_depth);
+    }
+
+    const out_path = "tmp/test_thumb_hevc_cra_poster.jpg";
+    defer cwd.deleteFile(io, out_path) catch {};
+    try thumbnailer.extractThumbnail(io, allocator, "tests/fixtures/thumb_hevc_cra_main10.mkv", .poster_2_3, out_path);
+    const bytes = try cwd.readFileAlloc(io, out_path, allocator, .limited(2 * 1024 * 1024));
+    defer allocator.free(bytes);
+    const dims = try parseJpegSof0Dimensions(bytes);
+    try std.testing.expectEqual(@as(u16, 684), dims.width);
+    try std.testing.expectEqual(@as(u16, 1026), dims.height);
+}
