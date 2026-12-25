@@ -177,3 +177,5 @@ For a detailed technical overview of modules, in-memory tables, streaming pipeli
 ## 📄 License
 
 MIT License. See [LICENSE](LICENSE) for details.
+
+Third-party notices and licenses (including VideoLAN `dav1d`, embedded fonts, and Zig dependencies) are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
