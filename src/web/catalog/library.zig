@@ -89,7 +89,7 @@ pub fn generateLibraryContentHtml(
         }
 
         for (shows) |s| {
-            var poster_buf: [40]u8 = undefined;
+            var poster_buf: [48]u8 = undefined;
             const resolved_poster = utils.resolveArtworkPath(&poster_buf, s.poster_path, s.has_thumb, 's', s.id);
             try cards.appendShowCard(&cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin);
         }
@@ -124,7 +124,7 @@ pub fn generateLibraryContentHtml(
             }
 
             const cast_terms = if (cast_names_map) |*map| map.get(m.id) else null;
-            var poster_buf: [40]u8 = undefined;
+            var poster_buf: [48]u8 = undefined;
             const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
             try cards.appendMovieCard(&cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, cast_terms);
         }

@@ -41,6 +41,17 @@ pub fn handleApiImageCache(
     if (std.mem.startsWith(u8, clean, "/")) clean = clean[1..];
     if (std.mem.startsWith(u8, clean, "images/")) clean = clean[7..];
 
+    // Local video thumbnails never exist on TMDB
+    const fname = if (std.mem.lastIndexOfScalar(u8, clean, '/')) |idx| clean[idx + 1 ..] else clean;
+    if (utils.parseLocalThumbFilename(fname) != null) {
+        var headers_buf: [2]std.http.Header = .{
+            .{ .name = "content-type", .value = "application/json" },
+            .{ .name = "cache-control", .value = "no-cache" },
+        };
+        request.respond("{\"success\":true}", .{ .extra_headers = &headers_buf, .status = .ok }) catch return;
+        return;
+    }
+
     // If it's a direct profile filename without directories (e.g. "abc.jpg")
     if (std.mem.indexOfScalar(u8, clean, '/') == null) {
         if (!utils.isValidTmdbFilename(clean)) {

@@ -114,7 +114,7 @@ The `src/db/` module exposes ergonomic, thread-safe functions that abstract `Sra
   - `admin.zig`: Admin panel routes (`/admin`, `/admin/users/toggle_admin`, etc.).
   - `auth.zig`: Web session login and logout.
   - `browse.zig`: Media catalog browsing and video player HTML rendering.
-  - `static.zig`: Serves CSS, favicon, fonts, cached TMDb images (`/images/`), and locally extracted video thumbnails (`/thumbs/{m|e|s}_{id}.jpg`, validated by `utils.isValidThumbFilename`).
+  - `static.zig`: Serves CSS, favicon, fonts, and unified artwork under `/images/{category}/{size}/{filename}` — serving cached TMDb images (with on-demand proxy fetch) and transparently intercepting locally extracted video thumbnails matching `utils.parseLocalThumbFilename` (`local_{m|e|s}_{id}_v{ver}.jpg`) from `.sratim/cache/thumbs/{m|e|s}_{id}.jpg` with immutable caching and zero TMDb fallback.
 - **Handlers (`src/web/handlers/`)**:
   - `api_v1/`: External v1 JSON handlers (`auth.zig`, `library.zig`, `media.zig`) serving authentication, library items, zero-disk-I/O `GET /api/v1/show` (`audio_tracks: null` until probed, optional `?probe=1`), single-item write-through cached `GET /api/v1/movie` and `GET /api/v1/episode` (`runtime`, `duration_sec`, `resume_position`, `audio_tracks`), and the recently-watched shelf.
   - `library.zig`: Request parsing, JSON serialization, and response writing for library actions.

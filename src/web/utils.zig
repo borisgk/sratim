@@ -502,26 +502,43 @@ pub fn urlDecode(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
     return try allocator.realloc(out, out_idx);
 }
 
-/// Validates a local generated thumbnail filename against the strict allowlist `^[mes]_[0-9]+\.jpg$`.
-pub fn isValidThumbFilename(name: []const u8) bool {
-    // Minimum valid: "m_1.jpg" (7 chars)
-    if (name.len < 7 or name.len > 32) return false;
-    if (name[0] != 'm' and name[0] != 'e' and name[0] != 's') return false;
-    if (name[1] != '_') return false;
-    if (!std.mem.endsWith(u8, name, ".jpg")) return false;
-    const digits = name[2 .. name.len - 4];
-    if (digits.len == 0) return false;
-    for (digits) |c| {
-        if (!std.ascii.isDigit(c)) return false;
+pub const LocalThumbRef = struct {
+    prefix: u8, // 'm', 'e', or 's'
+    id: i64,
+    version: u8,
+};
+
+/// Parses a versioned virtual local thumbnail filename matching `^local_[mes]_[0-9]+_v[0-9]+\.jpg$`.
+pub fn parseLocalThumbFilename(name: []const u8) ?LocalThumbRef {
+    // Minimum valid: "local_m_1_v1.jpg" (16 chars)
+    if (name.len < 16 or name.len > 48) return null;
+    if (!std.mem.startsWith(u8, name, "local_")) return null;
+    if (!std.mem.endsWith(u8, name, ".jpg")) return null;
+    const prefix = name[6];
+    if (prefix != 'm' and prefix != 'e' and prefix != 's') return null;
+    if (name[7] != '_') return null;
+
+    const body = name[8 .. name.len - 4];
+    const v_idx = std.mem.indexOf(u8, body, "_v") orelse return null;
+    const id_str = body[0..v_idx];
+    const ver_str = body[v_idx + 2 ..];
+    if (id_str.len == 0 or ver_str.len == 0) return null;
+    for (id_str) |c| {
+        if (!std.ascii.isDigit(c)) return null;
     }
-    return true;
+    for (ver_str) |c| {
+        if (!std.ascii.isDigit(c)) return null;
+    }
+    const id = std.fmt.parseInt(i64, id_str, 10) catch return null;
+    const version = std.fmt.parseInt(u8, ver_str, 10) catch return null;
+    return .{ .prefix = prefix, .id = id, .version = version };
 }
 
-/// Resolves an item's artwork path for Web UI rendering:
-/// prefers TMDb `tmdb_path` when non-empty; otherwise falls back to `/thumbs/{prefix}_{id}.jpg`
+/// Resolves an item's artwork path for Web UI and API rendering:
+/// prefers TMDb `tmdb_path` when non-empty; otherwise falls back to `/local_{prefix}_{id}_v{ver}.jpg`
 /// when `has_thumb` is true.
 pub fn resolveArtworkPath(
-    buf: *[40]u8,
+    buf: *[48]u8,
     tmdb_path: ?[]const u8,
     has_thumb: bool,
     prefix: u8,
@@ -531,27 +548,20 @@ pub fn resolveArtworkPath(
         if (p.len > 0) return p;
     }
     if (has_thumb) {
-        return std.fmt.bufPrint(buf, "/thumbs/{c}_{d}.jpg", .{ prefix, id }) catch null;
+        return std.fmt.bufPrint(buf, "/local_{c}_{d}_v{d}.jpg", .{ prefix, id, thumbnailer.CURRENT_THUMB_VERSION }) catch null;
     }
     return null;
 }
 
 /// Appends the resolved image `src` URL for a poster/still path into an HTML buffer.
-/// Paths starting with `/thumbs/` are emitted verbatim; TMDb paths are prefixed with `tmdb_prefix`.
+/// Both TMDb paths and local `/local_{m|e|s}_{id}_v{ver}.jpg` paths are served under `tmdb_prefix`.
 pub fn appendArtworkSrc(
     out: *std.ArrayList(u8),
     allocator: std.mem.Allocator,
     tmdb_prefix: []const u8,
     artwork_path: []const u8,
 ) !void {
-    if (std.mem.startsWith(u8, artwork_path, "/thumbs/")) {
-        try escapeHtml(out, allocator, artwork_path);
-        var ver_buf: [16]u8 = undefined;
-        const ver_suffix = std.fmt.bufPrint(&ver_buf, "?v={d}", .{thumbnailer.CURRENT_THUMB_VERSION}) catch "";
-        try out.appendSlice(allocator, ver_suffix);
-    } else {
-        try out.appendSlice(allocator, tmdb_prefix);
-        try escapeHtml(out, allocator, artwork_path);
-    }
+    try out.appendSlice(allocator, tmdb_prefix);
+    try escapeHtml(out, allocator, artwork_path);
 }
 

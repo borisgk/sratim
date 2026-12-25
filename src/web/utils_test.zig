@@ -1,5 +1,6 @@
 const std = @import("std");
 const utils = @import("utils.zig");
+const thumbnailer = @import("../media/native/thumbnailer.zig");
 
 test "parseQueryString and isValidRedirect" {
     const testing = std.testing;
@@ -371,29 +372,63 @@ test "recently-watched limit query param and progress percent" {
     try testing.expectEqual(@as(u8, 0), utils.parseQueryInt(u8, "/api/v1/show?id=10", "probe") orelse 0);
 }
 
-test "isValidThumbFilename and resolveArtworkPath" {
+test "parseLocalThumbFilename, resolveArtworkPath, and appendArtworkSrc" {
     const testing = std.testing;
-    try testing.expect(utils.isValidThumbFilename("m_1.jpg"));
-    try testing.expect(utils.isValidThumbFilename("e_42.jpg"));
-    try testing.expect(utils.isValidThumbFilename("s_999999.jpg"));
 
-    try testing.expect(!utils.isValidThumbFilename(""));
-    try testing.expect(!utils.isValidThumbFilename("m_.jpg"));
-    try testing.expect(!utils.isValidThumbFilename("x_1.jpg"));
-    try testing.expect(!utils.isValidThumbFilename("../m_1.jpg"));
-    try testing.expect(!utils.isValidThumbFilename("m_1.png"));
-    try testing.expect(!utils.isValidThumbFilename("m_12a.jpg"));
-    try testing.expect(!utils.isValidThumbFilename("m_1.jpg/foo"));
+    const m_ref = utils.parseLocalThumbFilename("local_m_1_v7.jpg").?;
+    try testing.expectEqual(@as(u8, 'm'), m_ref.prefix);
+    try testing.expectEqual(@as(i64, 1), m_ref.id);
+    try testing.expectEqual(@as(u8, 7), m_ref.version);
 
-    var buf: [40]u8 = undefined;
+    const e_ref = utils.parseLocalThumbFilename("local_e_42_v7.jpg").?;
+    try testing.expectEqual(@as(u8, 'e'), e_ref.prefix);
+    try testing.expectEqual(@as(i64, 42), e_ref.id);
+    try testing.expectEqual(@as(u8, 7), e_ref.version);
+
+    const s_ref = utils.parseLocalThumbFilename("local_s_999999_v12.jpg").?;
+    try testing.expectEqual(@as(u8, 's'), s_ref.prefix);
+    try testing.expectEqual(@as(i64, 999999), s_ref.id);
+    try testing.expectEqual(@as(u8, 12), s_ref.version);
+
+    try testing.expect(utils.parseLocalThumbFilename("") == null);
+    try testing.expect(utils.parseLocalThumbFilename("m_1.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m__v7.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m_1.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m_1_v.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_x_1_v7.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("../local_m_1_v7.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m_1_v7.png") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m_12a_v7.jpg") == null);
+    try testing.expect(utils.parseLocalThumbFilename("local_m_1_v7.jpg/foo") == null);
+
+    // Local virtual filenames pass standard /images/{category}/{size}/{filename} validation
+    try testing.expect(utils.isValidTmdbCacheRelPath("posters/w185/local_m_7_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/original/local_e_12_v7.jpg"));
+
+    var buf: [48]u8 = undefined;
+    var expected_buf: [48]u8 = undefined;
     // TMDb path always supersedes local thumb
     try testing.expectEqualStrings("/tmdb.jpg", utils.resolveArtworkPath(&buf, "/tmdb.jpg", true, 'm', 7).?);
-    // Fallback to local thumb when TMDb path is null or empty
-    try testing.expectEqualStrings("/thumbs/m_7.jpg", utils.resolveArtworkPath(&buf, null, true, 'm', 7).?);
-    try testing.expectEqualStrings("/thumbs/e_12.jpg", utils.resolveArtworkPath(&buf, "", true, 'e', 12).?);
-    try testing.expectEqualStrings("/thumbs/s_3.jpg", utils.resolveArtworkPath(&buf, null, true, 's', 3).?);
+    // Fallback to versioned local virtual path when TMDb path is null or empty
+    try testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected_buf, "/local_m_7_v{d}.jpg", .{thumbnailer.CURRENT_THUMB_VERSION}),
+        utils.resolveArtworkPath(&buf, null, true, 'm', 7).?,
+    );
+    try testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected_buf, "/local_e_12_v{d}.jpg", .{thumbnailer.CURRENT_THUMB_VERSION}),
+        utils.resolveArtworkPath(&buf, "", true, 'e', 12).?,
+    );
+    try testing.expectEqualStrings(
+        try std.fmt.bufPrint(&expected_buf, "/local_s_3_v{d}.jpg", .{thumbnailer.CURRENT_THUMB_VERSION}),
+        utils.resolveArtworkPath(&buf, null, true, 's', 3).?,
+    );
     // Null when neither TMDb path nor local thumb exists
     try testing.expect(utils.resolveArtworkPath(&buf, null, false, 'm', 7) == null);
+
+    var src_buf = std.ArrayList(u8).empty;
+    defer src_buf.deinit(testing.allocator);
+    try utils.appendArtworkSrc(&src_buf, testing.allocator, "/images/posters/w185", "/local_m_7_v7.jpg");
+    try testing.expectEqualStrings("/images/posters/w185/local_m_7_v7.jpg", src_buf.items);
 }
 
 

@@ -107,9 +107,8 @@ pub fn handleGetLibraryItems(
 
             const show_id = s.id;
             const title = s.title;
-            const poster_path = s.poster_path orelse "";
-            var thumb_buf: [40]u8 = undefined;
-            const thumb_url = if (s.has_thumb) (std.fmt.bufPrint(&thumb_buf, "/thumbs/s_{d}.jpg", .{show_id}) catch "") else "";
+            var poster_buf: [48]u8 = undefined;
+            const poster_path = utils.resolveArtworkPath(&poster_buf, s.poster_path, s.has_thumb, 's', show_id) orelse "";
             var tmdb_id_buf: [32]u8 = undefined;
             const tmdb_id_str = if (s.tmdb_id) |tid| std.fmt.bufPrint(&tmdb_id_buf, "{d}", .{tid}) catch "" else "";
 
@@ -118,7 +117,7 @@ pub fn handleGetLibraryItems(
             const escaped_poster = try utils.escapeJsonAlloc(allocator, poster_path);
             defer allocator.free(escaped_poster);
 
-            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"thumb_url\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"show\"}}", .{ show_id, escaped_title, escaped_poster, thumb_url, tmdb_id_str });
+            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"show\"}}", .{ show_id, escaped_title, escaped_poster, tmdb_id_str });
             defer allocator.free(item_json);
             try json.appendSlice(allocator, item_json);
         }
@@ -138,9 +137,8 @@ pub fn handleGetLibraryItems(
 
             const movie_id = m.id;
             const display_title = m.title orelse m.clean_name;
-            const poster_path = m.poster_path orelse "";
-            var thumb_buf: [40]u8 = undefined;
-            const thumb_url = if (m.has_thumb) (std.fmt.bufPrint(&thumb_buf, "/thumbs/m_{d}.jpg", .{movie_id}) catch "") else "";
+            var poster_buf: [48]u8 = undefined;
+            const poster_path = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', movie_id) orelse "";
             var tmdb_id_buf: [32]u8 = undefined;
             const tmdb_id_str = if (m.tmdb_id) |tid| std.fmt.bufPrint(&tmdb_id_buf, "{d}", .{tid}) catch "" else "";
 
@@ -149,7 +147,7 @@ pub fn handleGetLibraryItems(
             const escaped_poster = try utils.escapeJsonAlloc(allocator, poster_path);
             defer allocator.free(escaped_poster);
 
-            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"thumb_url\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"movie\"}}", .{ movie_id, escaped_title, escaped_poster, thumb_url, tmdb_id_str });
+            const item_json = try std.fmt.allocPrint(allocator, "{{\"id\":{d},\"title\":\"{s}\",\"poster_path\":\"{s}\",\"tmdb_id\":\"{s}\",\"type\":\"movie\"}}", .{ movie_id, escaped_title, escaped_poster, tmdb_id_str });
             defer allocator.free(item_json);
             try json.appendSlice(allocator, item_json);
         }

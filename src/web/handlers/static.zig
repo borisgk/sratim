@@ -117,6 +117,29 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
             return true;
         }
 
+        // Intercept versioned local video thumbnails (e.g. /images/posters/w185/local_m_42_v7.jpg)
+        // and serve them directly from .sratim/cache/thumbs/{prefix}_{id}.jpg without ever querying TMDB.
+        const filename = rel_path[(std.mem.lastIndexOfScalar(u8, rel_path, '/') orelse 0) + 1 ..];
+        if (utils.parseLocalThumbFilename(filename)) |thumb_ref| {
+            const thumb_file_path = try std.fmt.allocPrint(allocator, "cache/thumbs/{c}_{d}.jpg", .{ thumb_ref.prefix, thumb_ref.id });
+            defer allocator.free(thumb_file_path);
+
+            if (main.app_dir.readFileAlloc(io, thumb_file_path, allocator, std.Io.Limit.limited(4 * 1024 * 1024))) |file_contents| {
+                defer allocator.free(file_contents);
+                try request.respond(file_contents, .{
+                    .status = .ok,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "image/jpeg" },
+                        .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
+                    },
+                });
+                return true;
+            } else |_| {}
+
+            try request.respond("Not Found", .{ .status = .not_found });
+            return true;
+        }
+
         const file_path = try std.fmt.allocPrint(allocator, "images/{s}", .{rel_path});
         defer allocator.free(file_path);
 
@@ -167,36 +190,6 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
                 } else |_| {}
             } else |_| {}
         }
-
-        try request.respond("Not Found", .{ .status = .not_found });
-        return true;
-    }
-
-    // Route: Locally extracted video thumbnails (.sratim/cache/thumbs/{m|e|s}_{id}.jpg)
-    if (std.mem.startsWith(u8, target, "/thumbs/")) {
-        const query_idx = std.mem.indexOf(u8, target, "?");
-        const clean_target = if (query_idx) |idx| target[0..idx] else target;
-        const thumb_name = clean_target["/thumbs/".len..];
-
-        if (!utils.isValidThumbFilename(thumb_name)) {
-            try request.respond("Invalid path", .{ .status = .bad_request });
-            return true;
-        }
-
-        const file_path = try std.fmt.allocPrint(allocator, "cache/thumbs/{s}", .{thumb_name});
-        defer allocator.free(file_path);
-
-        if (main.app_dir.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(2 * 1024 * 1024))) |file_contents| {
-            defer allocator.free(file_contents);
-            try request.respond(file_contents, .{
-                .status = .ok,
-                .extra_headers = &.{
-                    .{ .name = "content-type", .value = "image/jpeg" },
-                    .{ .name = "Cache-Control", .value = "public, max-age=86400" },
-                },
-            });
-            return true;
-        } else |_| {}
 
         try request.respond("Not Found", .{ .status = .not_found });
         return true;

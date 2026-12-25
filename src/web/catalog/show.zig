@@ -176,7 +176,7 @@ pub fn renderShowPage(
 
         const ep_title_opt = ep.title;
         const ep_overview_opt = ep.overview;
-        var ep_still_buf: [40]u8 = undefined;
+        var ep_still_buf: [48]u8 = undefined;
         const ep_still_path_opt = utils.resolveArtworkPath(&ep_still_buf, ep.still_path, ep.has_thumb, 'e', ep.id);
         const basename = std.fs.path.basename(file_path);
 

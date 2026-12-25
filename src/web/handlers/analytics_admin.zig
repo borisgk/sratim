@@ -71,7 +71,8 @@ pub fn serializeReportToJson(allocator: std.mem.Allocator, report: *const analyt
         try escapeJsonString(&json, allocator, m.title);
         try json.appendSlice(allocator, "\"");
 
-        if (m.poster_path) |p| {
+        var m_poster_buf: [48]u8 = undefined;
+        if (utils.resolveArtworkPath(&m_poster_buf, m.poster_path, m.has_thumb, 'm', m.movie_id)) |p| {
             try json.appendSlice(allocator, ",\"poster_path\":\"");
             try escapeJsonString(&json, allocator, p);
             try json.appendSlice(allocator, "\"");
@@ -97,7 +98,8 @@ pub fn serializeReportToJson(allocator: std.mem.Allocator, report: *const analyt
         try escapeJsonString(&json, allocator, s.title);
         try json.appendSlice(allocator, "\"");
 
-        if (s.poster_path) |p| {
+        var s_poster_buf: [48]u8 = undefined;
+        if (utils.resolveArtworkPath(&s_poster_buf, s.poster_path, s.has_thumb, 's', s.show_id)) |p| {
             try json.appendSlice(allocator, ",\"poster_path\":\"");
             try escapeJsonString(&json, allocator, p);
             try json.appendSlice(allocator, "\"");

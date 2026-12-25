@@ -74,6 +74,7 @@ pub const WatchedMovieItem = struct {
     movie_id: i64,
     title: []const u8,
     poster_path: ?[]const u8 = null,
+    has_thumb: bool = false,
     release_date: ?[]const u8 = null,
     seconds_watched: u64 = 0,
     play_count: u64 = 0,
@@ -83,6 +84,7 @@ pub const WatchedShowItem = struct {
     show_id: i64,
     title: []const u8,
     poster_path: ?[]const u8 = null,
+    has_thumb: bool = false,
     seconds_watched: u64 = 0,
     episodes_played: u64 = 0,
     play_count: u64 = 0,
@@ -455,11 +457,13 @@ fn computeMediaLeaderboards(
 
         var title: []const u8 = "Unknown Movie";
         var poster_path: ?[]const u8 = null;
+        var has_thumb: bool = false;
         var release_date: ?[]const u8 = null;
 
         if (catalog.movies.get(mid)) |m| {
             title = if (m.title) |t| t else m.clean_name;
             poster_path = m.poster_path;
+            has_thumb = m.has_thumb;
             release_date = m.release_date;
         }
 
@@ -467,6 +471,7 @@ fn computeMediaLeaderboards(
             .movie_id = mid,
             .title = try aa.dupe(u8, title),
             .poster_path = if (poster_path) |p| try aa.dupe(u8, p) else null,
+            .has_thumb = has_thumb,
             .release_date = if (release_date) |r| try aa.dupe(u8, r) else null,
             .seconds_watched = stats.seconds,
             .play_count = stats.plays,
@@ -484,16 +489,19 @@ fn computeMediaLeaderboards(
 
         var title: []const u8 = "Unknown Show";
         var poster_path: ?[]const u8 = null;
+        var has_thumb: bool = false;
 
         if (catalog.shows.get(sid)) |sh| {
             title = sh.title;
             poster_path = sh.poster_path;
+            has_thumb = sh.has_thumb;
         }
 
         try shows_list.append(aa, .{
             .show_id = sid,
             .title = try aa.dupe(u8, title),
             .poster_path = if (poster_path) |p| try aa.dupe(u8, p) else null,
+            .has_thumb = has_thumb,
             .seconds_watched = stats.seconds,
             .episodes_played = stats.episodes.count(),
             .play_count = stats.plays,

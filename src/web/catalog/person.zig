@@ -419,7 +419,9 @@ fn renderDirectedSection(
                                 break;
                             }
                         }
-                        try cards.appendMovieCard(&directed_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, m.poster_path, m.tmdb_id, progress_pct, is_admin, null);
+                        var poster_buf: [48]u8 = undefined;
+                        const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
+                        try cards.appendMovieCard(&directed_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null);
                     }
                 }
             }
@@ -476,7 +478,9 @@ fn renderLibrarySection(
                                 break;
                             }
                         }
-                        try cards.appendMovieCard(&library_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, m.poster_path, m.tmdb_id, progress_pct, is_admin, null);
+                        var poster_buf: [48]u8 = undefined;
+                        const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
+                        try cards.appendMovieCard(&library_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null);
                     }
                 }
             }
@@ -498,7 +502,9 @@ fn renderLibrarySection(
         if (s.tmdb_id) |tid| {
             library_tmdb_ids.put(tid, {}) catch {};
         }
-        try cards.appendShowCard(&library_cards_buf, allocator, s.id, s.title, s.poster_path, s.tmdb_id, is_admin);
+        var poster_buf: [48]u8 = undefined;
+        const resolved_poster = utils.resolveArtworkPath(&poster_buf, s.poster_path, s.has_thumb, 's', s.id);
+        try cards.appendShowCard(&library_cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin);
     }
 
     const total_library_items = library_movie_ids.count() + person_shows.len;

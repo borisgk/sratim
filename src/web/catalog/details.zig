@@ -4,7 +4,6 @@ const metadata_mod = @import("../../db/metadata.zig");
 const logging_mod = @import("../../db/logging.zig");
 const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
-const thumbnailer = @import("../../media/native/thumbnailer.zig");
 
 const global_css: []const u8 = @embedFile("../style.css");
 
@@ -66,12 +65,12 @@ pub fn generateDetailsHtml(
                     mut.deinit(allocator);
                 }
                 if (mov.has_thumb) {
-                    var tbuf: [64]u8 = undefined;
-                    if (std.fmt.bufPrint(&tbuf, "/thumbs/m_{d}.jpg?v={d}", .{ movie_id, thumbnailer.CURRENT_THUMB_VERSION })) |turl| {
-                        try poster_style_buf.appendSlice(allocator, "background-image: url('");
-                        try poster_style_buf.appendSlice(allocator, turl);
+                    var tbuf: [48]u8 = undefined;
+                    if (utils.resolveArtworkPath(&tbuf, null, mov.has_thumb, 'm', movie_id)) |tpath| {
+                        try poster_style_buf.appendSlice(allocator, "background-image: url('/images/posters/original");
+                        try utils.escapeHtml(&poster_style_buf, allocator, tpath);
                         try poster_style_buf.appendSlice(allocator, "');");
-                    } else |_| {}
+                    }
                 }
             }
         }

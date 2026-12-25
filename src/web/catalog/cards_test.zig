@@ -134,12 +134,12 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         777,
         "Epic Series",
         "S01E05 - The Finale",
-        "/thumbs/e_777.jpg",
+        "/local_e_777_v7.jpg",
         "/images/backdrops/original",
         "S1:E5",
         50.0,
     );
-    try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "src=\"/thumbs/e_777.jpg?v=") != null);
+    try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "src=\"/images/backdrops/original/local_e_777_v7.jpg\"") != null);
 
     var fallback_buf = std.ArrayList(u8).empty;
     defer fallback_buf.deinit(alloc);
