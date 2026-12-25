@@ -404,6 +404,13 @@ test "parseLocalThumbFilename, resolveArtworkPath, and appendArtworkSrc" {
     // Local virtual filenames pass standard /images/{category}/{size}/{filename} validation
     try testing.expect(utils.isValidTmdbCacheRelPath("posters/w185/local_m_7_v7.jpg"));
     try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/original/local_e_12_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("stills/w300/local_e_12_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/w300/local_e_12_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/w780/local_e_12_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("backdrops/w1280/local_e_12_v7.jpg"));
+    try testing.expect(utils.isValidTmdbCacheRelPath("stills/w92/local_e_12_v7.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("other/w300/local_e_12_v7.jpg"));
+    try testing.expect(!utils.isValidTmdbCacheRelPath("stills/w999/local_e_12_v7.jpg"));
 
     var buf: [48]u8 = undefined;
     var expected_buf: [48]u8 = undefined;

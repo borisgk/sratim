@@ -196,12 +196,17 @@ pub fn isValidTmdbCacheRelPath(rel_path: []const u8) bool {
 
     const valid_cat = std.mem.eql(u8, category, "posters") or
         std.mem.eql(u8, category, "backdrops") or
+        std.mem.eql(u8, category, "stills") or
         std.mem.eql(u8, category, "profiles");
     if (!valid_cat) return false;
 
-    const valid_size = std.mem.eql(u8, size, "w185") or
+    const valid_size = std.mem.eql(u8, size, "w92") or
+        std.mem.eql(u8, size, "w185") or
+        std.mem.eql(u8, size, "w300") or
         std.mem.eql(u8, size, "w342") or
         std.mem.eql(u8, size, "w500") or
+        std.mem.eql(u8, size, "w780") or
+        std.mem.eql(u8, size, "w1280") or
         std.mem.eql(u8, size, "original");
     if (!valid_size) return false;
 
