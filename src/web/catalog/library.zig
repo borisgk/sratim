@@ -6,6 +6,7 @@ const logging_mod = @import("../../db/logging.zig");
 const metadata_db = @import("../../db/metadata.zig");
 const cards = @import("cards.zig");
 const utils = @import("../utils.zig");
+const build_options = @import("build_options");
 
 const global_css: []const u8 = @embedFile("../style.css");
 
@@ -31,8 +32,8 @@ pub fn generateLibraryContentHtml(
 
     const rescan_btn_html = if (is_admin)
         try std.fmt.allocPrint(allocator,
-            \\<button id="rescan-lib-btn" class="rescan-btn" data-id="{d}">
-            \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+            \\<button id="rescan-lib-btn" class="lib-nav-pill rescan" data-id="{d}">
+            \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
             \\        <path d="M21.5 2v6h-6M2.14 15.57a10 10 0 1 0 2.83-9.57l5.53 5.53" stroke-linecap="round" stroke-linejoin="round"/>
             \\    </svg>
             \\    Rescan Library
@@ -77,6 +78,34 @@ pub fn generateLibraryContentHtml(
     defer cards_buf.deinit(allocator);
 
     const cat = database.catalog orelse return null;
+
+    var lib_stats_map = try cat.getLibraryStatsMap(allocator);
+    defer lib_stats_map.deinit();
+    const st: db_mod.engine.media_mod.LibraryStats = lib_stats_map.get(lib.id) orelse .{};
+    var stats_buf: [128]u8 = undefined;
+    const stats_str = switch (lib.lib_type) {
+        .Movies => std.fmt.bufPrint(&stats_buf, "{d} {s}", .{ st.movies, if (st.movies == 1) "movie" else "movies" }) catch "",
+        .Shows => std.fmt.bufPrint(&stats_buf, "{d} {s} · {d} {s} · {d} {s}", .{
+            st.shows,
+            if (st.shows == 1) "show" else "shows",
+            st.seasons,
+            if (st.seasons == 1) "season" else "seasons",
+            st.episodes,
+            if (st.episodes == 1) "ep" else "eps",
+        }) catch "",
+        .Other => std.fmt.bufPrint(&stats_buf, "{d} {s}", .{ st.movies, if (st.movies == 1) "asset" else "assets" }) catch "",
+    };
+
+    const search_placeholder = switch (lib.lib_type) {
+        .Shows => "Search shows...",
+        .Movies => "Search movies, actors, directors...",
+        .Other => "Search assets...",
+    };
+    const no_results_text = switch (lib.lib_type) {
+        .Shows => "No shows found matching your search.",
+        .Movies => "No movies found matching your search.",
+        .Other => "No items found matching your search.",
+    };
 
     if (lib.lib_type == .Shows) {
         const shows = try cat.getShowsByLibrary(allocator, lib.id);
@@ -136,9 +165,13 @@ pub fn generateLibraryContentHtml(
     return try template_engine.render(allocator, @embedFile("../templates/library_view.html"), .{
         .INLINE_CSS = global_css,
         .LIBRARY_NAME = safe_lib_name,
+        .LIBRARY_STATS = stats_str,
+        .SEARCH_PLACEHOLDER = search_placeholder,
+        .NO_RESULTS_TEXT = no_results_text,
         .MOVIE_CARDS = cards_buf.items,
         .RESCAN_BTN = rescan_btn_html,
         .RENAME_BTN = rename_btn_html,
         .DELETE_BTN = delete_btn_html,
+        .APP_VERSION = build_options.version,
     });
 }

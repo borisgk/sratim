@@ -2,6 +2,7 @@ const std = @import("std");
 const db_mod = @import("../../db/db.zig");
 const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
+const build_options = @import("build_options");
 
 const global_css: []const u8 = @embedFile("../style.css");
 const show_view_template: []const u8 = @embedFile("../templates/show_view.html");
@@ -77,14 +78,30 @@ pub fn renderShowPage(
 
     var seasons_list = std.ArrayList(i32).empty;
     defer seasons_list.deinit(allocator);
+    var episode_count: usize = 0;
 
     for (episodes) |ep| {
         if (!ep.is_present) continue;
+        episode_count += 1;
         const s = @as(i32, @intCast(ep.season));
         if (seasons_list.items.len == 0 or seasons_list.items[seasons_list.items.len - 1] != s) {
             try seasons_list.append(allocator, s);
         }
     }
+
+    var stats_buf: [128]u8 = undefined;
+    const show_stats = if (seasons_list.items.len > 0)
+        try std.fmt.bufPrint(&stats_buf, "{d} {s} · {d} {s}", .{
+            seasons_list.items.len,
+            if (seasons_list.items.len == 1) "season" else "seasons",
+            episode_count,
+            if (episode_count == 1) "episode" else "episodes",
+        })
+    else
+        try std.fmt.bufPrint(&stats_buf, "{d} {s}", .{
+            episode_count,
+            if (episode_count == 1) "episode" else "episodes",
+        });
 
     const has_multiple_seasons = seasons_list.items.len > 1;
 
@@ -107,7 +124,7 @@ pub fn renderShowPage(
     defer tabs_buf.deinit(allocator);
 
     if (should_render_tabs) {
-        try tabs_buf.appendSlice(allocator, "<div class=\"season-tabs-container\">\n    <nav class=\"season-tabs\" role=\"tablist\" aria-label=\"Seasons\">\n");
+        try tabs_buf.appendSlice(allocator, "<div class=\"season-tabs-container show-tabs-inline\">\n    <nav class=\"season-tabs\" role=\"tablist\" aria-label=\"Seasons\">\n");
         for (seasons_list.items) |s| {
             const is_active = (s == default_season);
             const active_class = if (is_active) " active" else "";
@@ -166,7 +183,7 @@ pub fn renderShowPage(
 
             const section_header = try std.fmt.allocPrint(allocator,
                 \\<section class="season-section{s}" id="season-{d}" data-season="{d}"{s}>
-                \\    <h2 class="season-heading">{s}</h2>
+                \\    <h2 class="hub-section-title season-heading">{s}</h2>
                 \\    <div class="episode-list">
                 \\
             , .{ active_class, season, season, hide_style, label });
@@ -250,7 +267,7 @@ pub fn renderShowPage(
 
         const cast_header = try std.fmt.allocPrint(allocator,
             \\<section class="season-section show-cast-section{s}" id="season-cast" data-season="cast"{s}>
-            \\    <h2 class="season-heading">Cast</h2>
+            \\    <h2 class="hub-section-title season-heading">Cast</h2>
             \\
         , .{ cast_active_class, cast_hide_style });
         defer allocator.free(cast_header);
@@ -317,7 +334,7 @@ pub fn renderShowPage(
             try cast_buf.appendSlice(allocator, "</p>\n");
         }
 
-        try cast_buf.appendSlice(allocator, "    <div class=\"cast-grid\">\n");
+        try cast_buf.appendSlice(allocator, "    <div class=\"cast-grid details-cast-grid\">\n");
 
         for (credits) |c| {
             if (!c.is_cast) continue;
@@ -348,9 +365,28 @@ pub fn renderShowPage(
     defer backdrop_html.deinit(allocator);
 
     if (show.backdrop_path != null and show.backdrop_path.?.len > 0) {
-        try backdrop_html.appendSlice(allocator, "<div class=\"show-backdrop\" style=\"background-image: url('/images/backdrops/original");
+        try backdrop_html.appendSlice(allocator, "<div class=\"details-backdrop\" style=\"background-image: url('/images/backdrops/original");
         try utils.escapeHtml(&backdrop_html, allocator, show.backdrop_path.?);
-        try backdrop_html.appendSlice(allocator, "')\"></div>");
+        try backdrop_html.appendSlice(allocator, "');\"><div class=\"details-overlay\"></div></div>");
+    }
+
+    var poster_html = std.ArrayList(u8).empty;
+    defer poster_html.deinit(allocator);
+    var poster_buf: [48]u8 = undefined;
+    if (utils.resolveArtworkPath(&poster_buf, show.poster_path, show.has_thumb, 's', show.id)) |resolved_poster| {
+        try poster_html.appendSlice(allocator, "<div class=\"details-poster-wrapper show-poster-wrapper\"><div class=\"details-poster\" style=\"background-image: url('/images/posters/original");
+        try utils.escapeHtml(&poster_html, allocator, resolved_poster);
+        try poster_html.appendSlice(allocator, "');\"></div></div>");
+    }
+
+    var overview_html = std.ArrayList(u8).empty;
+    defer overview_html.deinit(allocator);
+    if (show.overview) |ov| {
+        if (ov.len > 0) {
+            try overview_html.appendSlice(allocator, "<p class=\"details-overview\">");
+            try utils.escapeHtml(&overview_html, allocator, ov);
+            try overview_html.appendSlice(allocator, "</p>");
+        }
     }
 
     var admin_actions_html = std.ArrayList(u8).empty;
@@ -361,20 +397,18 @@ pub fn renderShowPage(
 
     if (is_admin) {
         try admin_actions_html.appendSlice(allocator,
-            \\<div class="show-admin-actions">
-            \\    <button id="refetch-cast-btn" class="action-pill-btn" data-id="
+            \\<button id="refetch-cast-btn" class="lib-nav-pill rescan" data-id="
         );
         try admin_actions_html.appendSlice(allocator, show_id_str);
         try admin_actions_html.appendSlice(allocator,
             \\">
-            \\        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14">
-            \\            <polyline points="23 4 23 10 17 10"></polyline>
-            \\            <polyline points="1 20 1 14 7 14"></polyline>
-            \\            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-            \\        </svg>
-            \\        <span>Refetch Cast</span>
-            \\    </button>
-            \\</div>
+            \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+            \\        <polyline points="23 4 23 10 17 10"></polyline>
+            \\        <polyline points="1 20 1 14 7 14"></polyline>
+            \\        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            \\    </svg>
+            \\    <span>Refetch Cast</span>
+            \\</button>
         );
     }
 
@@ -386,6 +420,9 @@ pub fn renderShowPage(
     return try template_engine.render(allocator, show_view_template, .{
         .INLINE_CSS = global_css,
         .SHOW_TITLE = safe_show_title,
+        .SHOW_STATS = show_stats,
+        .SHOW_POSTER_HTML = poster_html.items,
+        .SHOW_OVERVIEW_HTML = overview_html.items,
         .LIBRARY_ID = lib_id_str,
         .LIBRARY_NAME = safe_lib_name,
         .SEASON_TABS_HTML = tabs_buf.items,
@@ -393,5 +430,6 @@ pub fn renderShowPage(
         .CAST_HTML = cast_buf.items,
         .SHOW_BACKDROP_HTML = backdrop_html.items,
         .ADMIN_ACTIONS_HTML = admin_actions_html.items,
+        .APP_VERSION = build_options.version,
     });
 }

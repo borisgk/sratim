@@ -1,9 +1,11 @@
 const std = @import("std");
 const db_mod = @import("../../db/db.zig");
+const library_mod = @import("../../db/library.zig");
 const metadata_mod = @import("../../db/metadata.zig");
 const logging_mod = @import("../../db/logging.zig");
 const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
+const build_options = @import("build_options");
 
 const global_css: []const u8 = @embedFile("../style.css");
 
@@ -32,6 +34,16 @@ pub fn generateDetailsHtml(
     var title: []const u8 = std.fs.path.basename(info.file_path);
     const lib_id_str = try std.fmt.allocPrint(allocator, "{d}", .{info.library_id});
     defer allocator.free(lib_id_str);
+    const lib_opt = library_mod.getLibraryById(database, allocator, info.library_id) catch null;
+    defer if (lib_opt) |lib| {
+        allocator.free(lib.name);
+        allocator.free(lib.path);
+        allocator.free(lib.metadata_language);
+        if (lib.ignore_patterns) |pat| allocator.free(pat);
+    };
+    const lib_name_raw = if (lib_opt) |lib| lib.name else "Library";
+    const escaped_lib_name = try utils.escapeHtmlAlloc(allocator, lib_name_raw);
+    defer allocator.free(escaped_lib_name);
     var overview: []const u8 = "No description available.";
     var release_date: []const u8 = "";
     var poster_style_buf = std.ArrayList(u8).empty;
@@ -39,7 +51,7 @@ pub fn generateDetailsHtml(
     var backdrop_style_buf = std.ArrayList(u8).empty;
     defer backdrop_style_buf.deinit(allocator);
 
-    try backdrop_style_buf.appendSlice(allocator, "background-color: #0b0f19;");
+    try backdrop_style_buf.appendSlice(allocator, "background-color: #030308;");
 
     if (meta) |m| {
         if (m.title.len > 0) title = m.title;
@@ -89,7 +101,7 @@ pub fn generateDetailsHtml(
     if (resume_pos > 0.0) {
         const resume_btn = try std.fmt.allocPrint(allocator,
             \\                    <a href="{s}" class="play-btn-large resume-btn">
-            \\                        <svg viewBox="0 0 24 24" fill="currentColor" width="28" height="28">
+            \\                        <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22">
             \\                            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
             \\                        </svg>
             \\                        Resume
@@ -144,9 +156,13 @@ pub fn generateDetailsHtml(
 
     if (cast_count > 0) {
         try cast_section_buf.appendSlice(allocator,
-            \\<div class="details-cast-section">
-            \\    <h2 class="details-section-title">Cast</h2>
-            \\    <div class="cast-grid">
+            \\<section class="hub-section details-cast-section">
+            \\    <div class="hub-section-header">
+            \\        <div>
+            \\            <h2 class="hub-section-title">Cast</h2>
+            \\        </div>
+            \\    </div>
+            \\    <div class="cast-grid details-cast-grid">
         );
 
         for (credits) |c| {
@@ -217,7 +233,7 @@ pub fn generateDetailsHtml(
 
         try cast_section_buf.appendSlice(allocator,
             \\    </div>
-            \\</div>
+            \\</section>
         );
     }
 
@@ -244,5 +260,7 @@ pub fn generateDetailsHtml(
         .PLAY_URL = play_url.items,
         .RESUME_BTN = resume_btn_buf.items,
         .LIB_ID = lib_id_str,
+        .LIBRARY_NAME = escaped_lib_name,
+        .APP_VERSION = build_options.version,
     });
 }
