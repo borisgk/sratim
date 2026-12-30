@@ -19,6 +19,8 @@ pub const EXP_3 = ac3_tables.EXP_3;
 pub const EXP_UNPACK = ac3_tables.EXP_UNPACK;
 pub const DITHER_LUT = ac3_tables.DITHER_LUT;
 pub const CPL_BND_TAB = ac3_tables.CPL_BND_TAB;
+pub const CMIXLEV_TAB = ac3_tables.CMIXLEV_TAB;
+pub const SURMIXLEV_TAB = ac3_tables.SURMIXLEV_TAB;
 pub const SCALE_FACTOR = ac3_tables.SCALE_FACTOR;
 pub const AHT_SCALE_FACTOR = ac3_tables.AHT_SCALE_FACTOR;
 pub const DITHER_SCALE_FACTOR = ac3_tables.DITHER_SCALE_FACTOR;
@@ -43,6 +45,13 @@ pub const ZERO_DELTBA = ac3_tables.ZERO_DELTBA;
 // E-AC-3 specific constants and tables
 pub const NUM_BLOCKS: [4]usize = .{ 1, 2, 3, 6 };
 pub const SAMPLE_RATES_HALF: [3]u32 = .{ 24000, 22050, 16000 };
+
+/// ATSC A/52 Annex E 3-bit Lo/Ro & Lt/Rt mix level table:
+/// +3.0, +1.5, 0.0, -1.5, -3.0, -4.5, -6.0, -inf dB
+pub const EAC3_MIXLEV_TAB: [8]f32 = .{
+    1.41421356, 1.18920712, 1.00000000, 0.84089642,
+    0.70710678, 0.59460356, 0.50000000, 0.00000000,
+};
 
 /// Table E2.15 Default Spectral Extension Banding Structure
 pub const DEFAULT_SPX_BAND_STRUCT: [17]u1 = .{

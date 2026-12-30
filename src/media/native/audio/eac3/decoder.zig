@@ -14,6 +14,10 @@ pub const Eac3Decoder = struct {
     channels: u32 = 6,
     acmod: u3 = 7,
     lfeon: u1 = 1,
+    lorocmixlev: u3 = 5,
+    lorosurmixlev: u3 = 6,
+    c_lev: f32 = tables.EAC3_MIXLEV_TAB[5],
+    s_lev: f32 = tables.EAC3_MIXLEV_TAB[6],
     num_blocks: usize = 6,
 
     // Overlap-add delay buffers for up to 6 channels (L, C, R, Ls, Rs, LFE)
@@ -149,17 +153,20 @@ pub const Eac3Decoder = struct {
             }
         }
 
+        // ATSC A/52 / FFmpeg ac3_parser defaults when mixmdate == 0: -4.5 dB center (5), -6.0 dB surround (6)
+        self.lorocmixlev = 5;
+        self.lorosurmixlev = 6;
         if ((try reader.readBit()) == 1) { // mixmdate
             if (self.acmod > 2) {
                 _ = try reader.readBits(u2, 2); // dmixmod
             }
             if ((self.acmod & 1) != 0 and self.acmod > 2) { // three front channels exist
                 _ = try reader.readBits(u3, 3); // ltrtcmixlev
-                _ = try reader.readBits(u3, 3); // lorocmixlev
+                self.lorocmixlev = try reader.readBits(u3, 3); // lorocmixlev
             }
             if ((self.acmod & 4) != 0) { // surround channels exist
                 _ = try reader.readBits(u3, 3); // ltrtsurmixlev
-                _ = try reader.readBits(u3, 3); // lorosurmixlev
+                self.lorosurmixlev = try reader.readBits(u3, 3); // lorosurmixlev
             }
             if (self.lfeon == 1) {
                 if ((try reader.readBit()) == 1) {
@@ -195,6 +202,9 @@ pub const Eac3Decoder = struct {
                 }
             }
         }
+
+        self.c_lev = tables.EAC3_MIXLEV_TAB[self.lorocmixlev];
+        self.s_lev = tables.EAC3_MIXLEV_TAB[self.lorosurmixlev];
 
         const infomdate = (try reader.readBit()) == 1;
         if (infomdate) {
@@ -889,12 +899,16 @@ pub const Eac3Decoder = struct {
 
             // Inverse MDCT transform for each full-bandwidth channel (LFE is not used in stereo downmix)
             for (0..nfchans) |i| {
-                imdct.imdct512(&block_samples[i], &self.delay[i]);
+                if (blksw[i] == 1) {
+                    imdct.imdct256(&block_samples[i], &self.delay[i]);
+                } else {
+                    imdct.imdct512(&block_samples[i], &self.delay[i]);
+                }
             }
 
             // Downmix to Stereo Interleaved PCM for this block
             const blk_offset = blk * 256 * 2;
-            ac3_dec.downmixBlockToStereo(self.acmod, nfchans, &block_samples, out_stereo_pcm[blk_offset..][0..512]);
+            ac3_dec.downmixBlockToStereo(self.acmod, nfchans, self.c_lev, self.s_lev, &block_samples, out_stereo_pcm[blk_offset..][0..512]);
         }
 
         return self.num_blocks * 256;

@@ -9,7 +9,6 @@ pub fn runAc3Test(
     allocator: std.mem.Allocator,
     io: std.Io,
     file_path: [:0]const u8,
-    ref_path: []const u8,
     label: []const u8,
     report_filename: []const u8,
     expected_channels: u16,
@@ -78,18 +77,9 @@ pub fn runAc3Test(
 
     try testing.expect(num_audio_frames > 0);
 
-    // 3. Load pre-transcoded reference audio PCM (f32le stereo)
-    const ref_file = try std.Io.Dir.cwd().openFile(io, ref_path, .{ .mode = .read_only });
-    defer ref_file.close(io);
-
-    const ref_stat = try ref_file.stat(io);
-    const ref_pcm = try allocator.alloc(f32, ref_stat.size / @sizeOf(f32));
+    // 3. Extract reference audio PCM (f32le stereo) dynamically via FFmpeg
+    const ref_pcm = try test_report.extractFfmpegRefPcm(allocator, io, file_path, true);
     defer allocator.free(ref_pcm);
-
-    const ref_bytes = std.mem.sliceAsBytes(ref_pcm);
-    var ref_buf: [65536]u8 = undefined;
-    var ref_reader = ref_file.reader(io, &ref_buf);
-    try ref_reader.interface.readSliceAll(ref_bytes);
 
     // 4. Calculate segment and overall statistics
     // AC-3 decoder skips 256-sample IMDCT priming delay (512 stereo floats) to align with reference
@@ -100,15 +90,17 @@ pub fn runAc3Test(
 
     const ff_aligned = ref_pcm[0..nat_aligned.len];
 
+    const scale_native: f32 = 2.0 / ac3_dec.decoder.downmixNormScale(ac3_decoder.acmod, ac3_decoder.c_lev, ac3_decoder.s_lev);
+
     const NUM_SEGMENTS = 10;
-    const segment_stats = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, NUM_SEGMENTS, 2.0, allocator);
+    const segment_stats = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, NUM_SEGMENTS, scale_native, allocator);
     defer allocator.free(segment_stats);
 
-    const overall_stats_slice = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, 1, 2.0, allocator);
+    const overall_stats_slice = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, 1, scale_native, allocator);
     defer allocator.free(overall_stats_slice);
     const overall = overall_stats_slice[0];
 
-    const ch_stats = test_report.calculateChannelStats(nat_aligned, ff_aligned, 2.0);
+    const ch_stats = test_report.calculateChannelStats(nat_aligned, ff_aligned, scale_native);
 
     std.debug.print(
         \\[PER-CHANNEL METRICS: {s}]
@@ -137,7 +129,7 @@ pub fn runAc3Test(
         .file_path = file_path,
         .out_path = report_filename,
         .sample_rate = 48000,
-        .scale_native = 2.0,
+        .scale_native = scale_native,
     }, overall, segment_stats, nat_aligned, ff_aligned) catch |err| {
         std.debug.print("Notice: could not write HTML report to {s}: {}\n", .{ report_filename, err });
     };
@@ -148,12 +140,12 @@ pub fn runAc3Test(
     try testing.expect(overall.snr_db > 20.0);
 }
 
-test "Ac3Decoder test_video_ac3_stereo.mkv vs pre-transcoded reference" {
+test "Ac3Decoder audio_ac3_stereo.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runAc3Test(testing.allocator, testing.io, "testvideo/test_video_ac3_stereo.mkv", "testvideo/test_video_ac3_stereo_ref.pcm", "2.0 Stereo", "tmp/ac3_decoding_report.html", 2);
+    try runAc3Test(testing.allocator, testing.io, "tests/fixtures/audio_ac3_stereo.mkv", "2.0 Stereo", "tmp/ac3_decoding_report.html", 2);
 }
 
-test "Ac3Decoder test_video_ac3_51.mkv vs pre-transcoded reference" {
+test "Ac3Decoder audio_ac3_51.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runAc3Test(testing.allocator, testing.io, "testvideo/test_video_ac3_51.mkv", "testvideo/test_video_ac3_51_ref.pcm", "5.1 Surround", "tmp/ac3_51_decoding_report.html", 6);
+    try runAc3Test(testing.allocator, testing.io, "tests/fixtures/audio_ac3_51.mkv", "5.1 Surround", "tmp/ac3_51_decoding_report.html", 6);
 }

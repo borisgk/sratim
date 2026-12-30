@@ -151,26 +151,11 @@ pub const AacDecoder = struct {
                     cpe_count += 1;
                 },
                 2 => { // ID_CCE (Coupling Channel Element - ISO/IEC 14496-3 Table 4.8)
-                    _ = try reader.readBits(u2, 2); // element_instance_tag
-                    const ind_sw_cpe = try reader.readBit();
-                    const num_coupled_elements = try reader.readBits(usize, 3);
-                    var num_gain_element_lists: usize = 0;
-                    for (0..num_coupled_elements + 1) |_| {
-                        num_gain_element_lists += 1;
-                        _ = try reader.readBit(); // cc_target_is_cpe
-                        _ = try reader.readBits(u4, 4); // cc_target_tag_select
-                        if (ind_sw_cpe == 1) {
-                            _ = try reader.readBit(); // cc_l
-                            _ = try reader.readBit(); // cc_r
-                            num_gain_element_lists += 1;
-                        }
-                    }
-                    _ = try reader.readBits(u2, 2); // cc_domain
-                    _ = try reader.readBit(); // cc_edge
-                    const count = try reader.readBits(usize, 4); // cce scale factor count
-                    for (0..count) |_| {
-                        _ = try reader.readBits(u8, 8);
-                    }
+                    // Note: `element_instance_tag` (4 bits) was already consumed above as `tag`.
+                    self.skipCouplingChannelElement(&reader) catch |err| {
+                        if (err == error.EndOfBitstream and (has_ch[0] or has_ch[2])) break;
+                        return err;
+                    };
                 },
                 3 => { // ID_LFE (Low Frequency Enhancement Element - ISO/IEC 14496-3 Table 4.9)
                     const ch_lfe: usize = 3;
@@ -350,6 +335,56 @@ pub const AacDecoder = struct {
             ics.num_windows = 1;
             ics.num_window_groups = 1;
             ics.group_len[0] = 1;
+        }
+    }
+
+    /// Parses and skips an ISO/IEC 14496-3 Table 4.8 `coupling_channel_element` payload
+    /// (after the 4-bit `element_instance_tag` has already been read) so subsequent elements stay bit-aligned.
+    fn skipCouplingChannelElement(self: *AacDecoder, reader: *BitReader) !void {
+        const ind_sw_cce_flag = try reader.readBit();
+        const num_coupled_elements = try reader.readBits(usize, 3);
+        var num_gain_element_lists: usize = 0;
+
+        for (0..num_coupled_elements + 1) |_| {
+            num_gain_element_lists += 1;
+            const cc_target_is_cpe = try reader.readBit();
+            _ = try reader.readBits(u4, 4); // cc_target_tag_select
+            if (cc_target_is_cpe == 1) {
+                const cc_l = try reader.readBit();
+                const cc_r = try reader.readBit();
+                if (cc_l == 1 and cc_r == 1) {
+                    num_gain_element_lists += 1;
+                }
+            }
+        }
+
+        _ = try reader.readBit(); // cc_domain
+        _ = try reader.readBit(); // gain_element_sign
+        _ = try reader.readBits(u2, 2); // gain_element_scale
+
+        // Decode coupling channel's individual_channel_stream(0)
+        var ics = IcsInfo{};
+        const global_gain = try reader.readBits(u8, 8);
+        try decodeIcsInfo(reader, &ics);
+
+        var cce_spec: [1024]f32 = @splat(0.0);
+        var cce_cb: [8][64]u4 = @splat(@splat(0));
+        try self.decodeIcsPayload(reader, &ics, global_gain, &cce_spec, null, &cce_cb, null);
+
+        // Consume gain element lists (c = 1 .. num_gain_element_lists - 1)
+        for (1..num_gain_element_lists) |_| {
+            const cge: u1 = if (ind_sw_cce_flag == 1) 1 else try reader.readBit();
+            if (cge == 1) {
+                _ = try huffman.decodeSymbol(reader, &huffman.SF_TRIE); // common_gain_element
+            } else {
+                for (0..ics.num_window_groups) |g| {
+                    for (0..ics.max_sfb) |sfb| {
+                        if (cce_cb[g][sfb] != 0) {
+                            _ = try huffman.decodeSymbol(reader, &huffman.SF_TRIE); // dpcm_gain_element
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -5,9 +5,9 @@ const parseHeader = dts_dec.parseHeader;
 const BitReader = dts_dec.BitReader;
 const DtsDecoder = dts_dec.DtsDecoder;
 
-test "DtsDecoder decodes test_dts_5s.dts with high correlation to reference PCM" {
+test "DtsDecoder decodes audio_dts_51.dts with high correlation to reference PCM" {
     const testing = std.testing;
-    const file = std.Io.Dir.cwd().openFile(testing.io, "tests/test_dts_5s.dts", .{}) catch return;
+    const file = try std.Io.Dir.cwd().openFile(testing.io, "tests/fixtures/audio_dts_51.dts", .{});
     defer file.close(testing.io);
 
     const file_size = (try file.stat(testing.io)).size;
@@ -56,7 +56,7 @@ test "DtsDecoder decodes test_dts_5s.dts with high correlation to reference PCM"
     try testing.expect(frame_count >= 10);
 
     // Read reference PCM
-    const ref_file = std.Io.Dir.cwd().openFile(testing.io, "tests/test_dts_5s_ref.pcm", .{}) catch return;
+    const ref_file = try std.Io.Dir.cwd().openFile(testing.io, "tests/fixtures/audio_dts_51_ref.pcm", .{});
     defer ref_file.close(testing.io);
 
     const ref_size = (try ref_file.stat(testing.io)).size;

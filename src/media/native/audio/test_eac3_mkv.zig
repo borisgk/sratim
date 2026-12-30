@@ -3,13 +3,13 @@ const track_parser = @import("../mkv/track_parser.zig");
 const types = @import("../mkv/types.zig");
 const block_reader = @import("../mkv/block_reader.zig");
 const eac3_dec = @import("eac3_dec.zig");
+const ac3_decoder = @import("ac3/decoder.zig");
 const test_report = @import("test_report.zig");
 
 pub fn runEac3Test(
     allocator: std.mem.Allocator,
     io: std.Io,
     file_path: [:0]const u8,
-    ref_path: []const u8,
     label: []const u8,
     report_filename: []const u8,
     expected_channels: usize,
@@ -84,18 +84,9 @@ pub fn runEac3Test(
 
     try testing.expect(num_audio_frames > 0);
 
-    // 3. Load pre-transcoded reference audio PCM (f32le stereo)
-    const ref_file = try std.Io.Dir.cwd().openFile(io, ref_path, .{ .mode = .read_only });
-    defer ref_file.close(io);
-
-    const ref_stat = try ref_file.stat(io);
-    const ref_pcm = try allocator.alloc(f32, ref_stat.size / @sizeOf(f32));
+    // 3. Extract reference audio PCM (f32le stereo) dynamically via FFmpeg
+    const ref_pcm = try test_report.extractFfmpegRefPcm(allocator, io, file_path, true);
     defer allocator.free(ref_pcm);
-
-    const ref_bytes = std.mem.sliceAsBytes(ref_pcm);
-    var ref_buf: [65536]u8 = undefined;
-    var ref_reader = ref_file.reader(io, &ref_buf);
-    try ref_reader.interface.readSliceAll(ref_bytes);
 
     // 4. Calculate segment and overall statistics
     // Trim priming delay (256 samples = 512 stereo floats) to align with reference
@@ -106,15 +97,17 @@ pub fn runEac3Test(
 
     const ff_aligned = ref_pcm[0..nat_aligned.len];
 
+    const scale_native: f32 = 2.0 / ac3_decoder.downmixNormScale(eac3_decoder.acmod, eac3_decoder.c_lev, eac3_decoder.s_lev);
+
     const NUM_SEGMENTS = 10;
-    const segment_stats = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, NUM_SEGMENTS, 2.0, allocator);
+    const segment_stats = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, NUM_SEGMENTS, scale_native, allocator);
     defer allocator.free(segment_stats);
 
-    const overall_stats_slice = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, 1, 2.0, allocator);
+    const overall_stats_slice = try test_report.calculateStats(nat_aligned, ff_aligned, 48000, 1, scale_native, allocator);
     defer allocator.free(overall_stats_slice);
     const overall = overall_stats_slice[0];
 
-    const ch_stats = test_report.calculateChannelStats(nat_aligned, ff_aligned, 2.0);
+    const ch_stats = test_report.calculateChannelStats(nat_aligned, ff_aligned, scale_native);
 
     std.debug.print(
         \\[PER-CHANNEL METRICS: EAC-3 {s}]
@@ -143,7 +136,7 @@ pub fn runEac3Test(
         .file_path = file_path,
         .out_path = report_filename,
         .sample_rate = 48000,
-        .scale_native = 2.0,
+        .scale_native = scale_native,
         .success_frames = success_frames,
         .failed_frames = failed_frames,
     }, overall, segment_stats, nat_aligned, ff_aligned) catch |err| {
@@ -156,12 +149,12 @@ pub fn runEac3Test(
     try testing.expect(overall.correlation > 0.99);
 }
 
-test "Eac3Decoder test_video_eac3_stereo.mkv vs pre-transcoded reference" {
+test "Eac3Decoder audio_eac3_stereo.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runEac3Test(testing.allocator, testing.io, "testvideo/test_video_eac3_stereo.mkv", "testvideo/test_video_eac3_stereo_ref.pcm", "2.0 Stereo", "tmp/eac3_stereo_decoding_report.html", 2);
+    try runEac3Test(testing.allocator, testing.io, "tests/fixtures/audio_eac3_stereo.mkv", "2.0 Stereo", "tmp/eac3_stereo_decoding_report.html", 2);
 }
 
-test "Eac3Decoder test_video_eac3_51.mkv vs pre-transcoded reference" {
+test "Eac3Decoder audio_eac3_51.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runEac3Test(testing.allocator, testing.io, "testvideo/test_video_eac3_51.mkv", "testvideo/test_video_eac3_51_ref.pcm", "5.1 Surround", "tmp/eac3_51_decoding_report.html", 6);
+    try runEac3Test(testing.allocator, testing.io, "tests/fixtures/audio_eac3_51.mkv", "5.1 Surround", "tmp/eac3_51_decoding_report.html", 6);
 }

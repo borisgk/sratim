@@ -69,14 +69,18 @@ pub const AacEncoder = struct {
         mdct.MdctEngine.mdct(1024, &windowed_l, &spec_l);
         mdct.MdctEngine.mdct(1024, &windowed_r, &spec_r);
 
-        // 3. Scale factor calculation & Quantization across 49 bands
+        // 3. Scale factor calculation & Quantization across sample-rate-appropriate SWB bands
+        const sr_idx = tables.getSampleRateIndex(self.sample_rate);
+        const swb_offsets = tables.SWB_OFFSETS_1024[sr_idx];
+        const num_sfbs: usize = tables.NUM_SWB_1024[sr_idx];
+
         var quant_l: [1024]i16 = undefined;
         var quant_r: [1024]i16 = undefined;
-        var sf_l: [tables.NUM_SFBS]u8 = undefined;
-        var sf_r: [tables.NUM_SFBS]u8 = undefined;
+        var sf_l: [51]u8 = undefined;
+        var sf_r: [51]u8 = undefined;
 
-        quantizeChannel(&spec_l, &sf_l, &quant_l);
-        quantizeChannel(&spec_r, &sf_r, &quant_r);
+        quantizeChannel(&spec_l, swb_offsets, num_sfbs, self.sample_rate, sf_l[0..num_sfbs], &quant_l);
+        quantizeChannel(&spec_r, swb_offsets, num_sfbs, self.sample_rate, sf_r[0..num_sfbs], &quant_r);
 
         // 4. Assemble standard AAC raw data block (Channel Pair Element)
         var writer = BitWriter.init(out_buf);
@@ -95,8 +99,8 @@ pub const AacEncoder = struct {
         try writer.writeBits(0, 2);
         // window_shape = 0 (sine)
         try writer.writeBit(0);
-        // max_sfb = 49
-        try writer.writeBits(tables.NUM_SFBS, 6);
+        // max_sfb
+        try writer.writeBits(@intCast(num_sfbs), 6);
         // predictor_data_present = 0
         try writer.writeBit(0);
 
@@ -104,9 +108,9 @@ pub const AacEncoder = struct {
         try writer.writeBits(0, 2);
 
         // Write Channel 0 (Left)
-        try writeIndividualChannelStream(&writer, sf_l[0], sf_l[0..tables.NUM_SFBS], &quant_l);
+        try writeIndividualChannelStream(&writer, sf_l[0], sf_l[0..num_sfbs], &quant_l);
         // Write Channel 1 (Right)
-        try writeIndividualChannelStream(&writer, sf_r[0], sf_r[0..tables.NUM_SFBS], &quant_r);
+        try writeIndividualChannelStream(&writer, sf_r[0], sf_r[0..num_sfbs], &quant_r);
 
         // ID_END (7)
         try writer.writeBits(7, 3);
@@ -138,7 +142,14 @@ pub const AacEncoder = struct {
     }
 };
 
-pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
+pub fn quantizeChannel(
+    spec: []const f32,
+    swb_offsets: []const u16,
+    num_sfbs: usize,
+    sample_rate: u32,
+    sf: []u8,
+    quant: []i16,
+) void {
     // Determine overall peak to seed initial global gain (vectorized @max + @reduce)
     var v_max: @Vector(8, f32) = @splat(0.0);
     var p_i: usize = 0;
@@ -156,13 +167,17 @@ pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
     } else 100;
 
     var prev_sf: u8 = init_sf;
+    const cutoff_bin: u32 = if (sample_rate == 48000)
+        736
+    else
+        @min(@as(u32, 1024), (17250 * 2048) / @max(sample_rate, 1));
 
-    for (0..tables.NUM_SFBS) |b| {
-        const start = tables.SWB_OFFSET_48000[b];
-        const end = tables.SWB_OFFSET_48000[b + 1];
+    for (0..num_sfbs) |b| {
+        const start = swb_offsets[b];
+        const end = swb_offsets[b + 1];
 
-        // Zero out ultrasonic frequencies > 18 kHz (band 42+) to save bitrate and prevent noise
-        if (b >= 42) {
+        // Zero out ultrasonic frequencies > ~17.25 kHz (band 42+ at 48 kHz) to save bitrate and prevent noise
+        if ((sample_rate == 48000 and b >= 42) or start >= cutoff_bin) {
             sf[b] = prev_sf;
             @memset(quant[start..end], 0);
             continue;
@@ -170,7 +185,7 @@ pub fn quantizeChannel(spec: []const f32, sf: []u8, quant: []i16) void {
 
         var band_v_max: @Vector(4, f32) = @splat(0.0);
         var pk: usize = start;
-        while (pk < end) : (pk += 4) {
+        while (pk + 4 <= end) : (pk += 4) {
             const v_c: @Vector(4, f32) = spec[pk..][0..4].*;
             band_v_max = @max(band_v_max, @abs(v_c));
         }
@@ -243,11 +258,14 @@ pub fn writeIndividualChannelStream(
     // global_gain
     try writer.writeBits(global_gain, 8);
 
-    // Section data:
-    // All 49 scalefactor bands use Codebook 11 (Esc codebook).
+    // Section data: all scalefactor bands use Codebook 11 (Esc codebook).
     try writer.writeBits(11, 4); // Codebook 11
-    try writer.writeBits(31, 5); // 31 (continuation escape)
-    try writer.writeBits(tables.NUM_SFBS - 31, 5); // 18 (total section length = 49)
+    var rem = sfs.len;
+    while (rem >= 31) {
+        try writer.writeBits(31, 5); // continuation escape
+        rem -= 31;
+    }
+    try writer.writeBits(@intCast(rem), 5);
 
     // Scale factor data (differential encoding, codebook 12)
     var prev_sf = global_gain;

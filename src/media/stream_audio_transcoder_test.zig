@@ -19,7 +19,7 @@ test "StreamAudioTranscoder pure Zig AC-3 transcode end-to-end" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const file = std.Io.Dir.cwd().openFile(testing.io, "tests/polly_5s.ac3", .{}) catch return;
+    const file = try std.Io.Dir.cwd().openFile(testing.io, "tests/fixtures/audio_ac3_51.ac3", .{});
     defer file.close(testing.io);
 
     var buf: [15360]u8 = undefined;
@@ -181,7 +181,7 @@ test "StreamAudioTranscoder pure Zig DTS transcode end-to-end" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    const file = std.Io.Dir.cwd().openFile(testing.io, "tests/test_dts_5s.dts", .{}) catch return;
+    const file = try std.Io.Dir.cwd().openFile(testing.io, "tests/fixtures/audio_dts_51.dts", .{});
     defer file.close(testing.io);
 
     var buf: [16384]u8 = undefined;

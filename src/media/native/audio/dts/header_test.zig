@@ -2,8 +2,8 @@ const std = @import("std");
 const header = @import("header.zig");
 const bit_reader = @import("bit_reader.zig");
 
-test "parse header from test_dts_5s.dts" {
-    const file = std.Io.Dir.cwd().openFile(std.testing.io, "tests/test_dts_5s.dts", .{}) catch return;
+test "parse header from audio_dts_51.dts" {
+    const file = try std.Io.Dir.cwd().openFile(std.testing.io, "tests/fixtures/audio_dts_51.dts", .{});
     defer file.close(std.testing.io);
 
     var buf: [4096]u8 = undefined;

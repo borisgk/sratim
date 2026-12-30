@@ -10,7 +10,6 @@ pub fn runAacTest(
     allocator: std.mem.Allocator,
     io: std.Io,
     file_path: [:0]const u8,
-    ref_path: []const u8,
     label: []const u8,
     report_filename: []const u8,
     expected_channels: usize,
@@ -87,22 +86,33 @@ pub fn runAacTest(
 
     try testing.expect(success_frames > 0);
 
-    // 3. Load pre-transcoded reference audio PCM (f32le stereo)
-    const ref_file = try std.Io.Dir.cwd().openFile(io, ref_path, .{ .mode = .read_only });
-    defer ref_file.close(io);
-
-    const ref_stat = try ref_file.stat(io);
-    const ref_pcm = try allocator.alloc(f32, ref_stat.size / @sizeOf(f32));
+    // 3. Extract reference audio PCM (f32le stereo) dynamically via FFmpeg
+    const ref_pcm = try test_report.extractFfmpegRefPcm(allocator, io, file_path, false);
     defer allocator.free(ref_pcm);
 
-    const ref_bytes = std.mem.sliceAsBytes(ref_pcm);
-    var ref_buf: [65536]u8 = undefined;
-    var ref_reader = ref_file.reader(io, &ref_buf);
-    try ref_reader.interface.readSliceAll(ref_bytes);
-
     // 4. Calculate segment and overall statistics
-    // Trim priming frames to align with reference
-    const nat_lead = if (native_pcm.items.len > ref_pcm.len) native_pcm.items.len - ref_pcm.len else 0;
+    // Align priming delay (0 floats if unpadded, or 2048 floats = 1024 stereo samples for standard AAC priming)
+    var nat_lead: usize = 0;
+    var best_probe_corr: f64 = -2.0;
+    for ([_]usize{ 0, 2048 }) |cand| {
+        if (native_pcm.items.len <= cand) continue;
+        const n_slice = native_pcm.items[cand..];
+        const probe_len = @min(@min(n_slice.len, ref_pcm.len), 48000 * 2);
+        var dot: f64 = 0.0;
+        var nn: f64 = 0.0;
+        var nr: f64 = 0.0;
+        for (n_slice[0..probe_len], ref_pcm[0..probe_len]) |nv, rv| {
+            dot += @as(f64, nv) * @as(f64, rv);
+            nn += @as(f64, nv) * @as(f64, nv);
+            nr += @as(f64, rv) * @as(f64, rv);
+        }
+        const denom = std.math.sqrt(nn * nr);
+        const c = if (denom > 1e-15) dot / denom else 0.0;
+        if (c > best_probe_corr) {
+            best_probe_corr = c;
+            nat_lead = cand;
+        }
+    }
     const native_aligned = native_pcm.items[nat_lead..];
     const compare_len = @min(native_aligned.len, ref_pcm.len);
     const nat_aligned = native_aligned[0..compare_len];
@@ -158,19 +168,19 @@ pub fn runAacTest(
     try testing.expect(overall.correlation > 0.95);
 }
 
-test "AacDecoder test_video_aac_51.mkv vs pre-transcoded reference" {
+test "AacDecoder audio_aac_51.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runAacTest(testing.allocator, testing.io, "testvideo/test_video_aac_51.mkv", "testvideo/test_video_aac_51_ref.pcm", "5.1 Surround", "tmp/aac_51_decoding_report.html", 6);
+    try runAacTest(testing.allocator, testing.io, "tests/fixtures/audio_aac_51.mkv", "5.1 Surround", "tmp/aac_51_decoding_report.html", 6);
 }
 
-test "AacDecoder test_video_h264_aac_stereo.mkv vs pre-transcoded reference" {
+test "AacDecoder audio_aac_stereo.mkv vs FFmpeg reference" {
     const testing = std.testing;
-    try runAacTest(testing.allocator, testing.io, "testvideo/test_video_h264_aac_stereo.mkv", "testvideo/test_video_h264_aac_stereo_ref.pcm", "2.0 Stereo", "tmp/aac_stereo_decoding_report.html", 2);
+    try runAacTest(testing.allocator, testing.io, "tests/fixtures/audio_aac_stereo.mkv", "2.0 Stereo", "tmp/aac_stereo_decoding_report.html", 2);
 }
 
 test "AudioSpecificConfig parsing HE-AAC SBR" {
     const testing = std.testing;
-    // Protector 2025 extradata: 13 30 56 e5 98
+    // HE-AAC SBR 24kHz core / 48kHz output 5.1 extradata: 13 30 56 e5 98
     const cp = [_]u8{ 0x13, 0x30, 0x56, 0xe5, 0x98 };
     const cfg = try aac_dec.parseAudioSpecificConfig(&cp);
     try testing.expectEqual(@as(u8, 2), cfg.audio_object_type);
@@ -181,11 +191,11 @@ test "AudioSpecificConfig parsing HE-AAC SBR" {
     try testing.expectEqual(@as(?u32, 48000), cfg.ext_sample_rate);
 }
 
-test "AacDecoder decode Protector 2025 frames with 24kHz SWB" {
+test "AacDecoder decode audio_aac_24khz_51.mkv frames with 24kHz SWB" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const io = testing.io;
-    const file_path = "testvideo/Protector 2025 1080p 10bit WEBRip 6CH x265 HEVC-PSA.mkv";
+    const file_path = "tests/fixtures/audio_aac_24khz_51.mkv";
 
     const tracks = try track_parser.parseMkvTracks(allocator, io, file_path);
     defer {
@@ -255,20 +265,20 @@ test "AacDecoder decode Protector 2025 frames with 24kHz SWB" {
                 failed_frames += 1;
             }
 
-            if (audio_pkt_count >= 500) break;
+            if (audio_pkt_count >= 100) break;
         }
     }
 
-    try testing.expectEqual(@as(usize, 500), success_frames);
+    try testing.expectEqual(@as(usize, 100), success_frames);
     try testing.expectEqual(@as(usize, 0), failed_frames);
     try testing.expect(active_samples_checked > 0);
 }
 
-test "StreamAudioTranscoder transcode Protector 2025 audio" {
+test "StreamAudioTranscoder transcode audio_aac_24khz_51.mkv 24kHz audio" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const io = testing.io;
-    const file_path = "testvideo/Protector 2025 1080p 10bit WEBRip 6CH x265 HEVC-PSA.mkv";
+    const file_path = "tests/fixtures/audio_aac_24khz_51.mkv";
 
     const tracks = try track_parser.parseMkvTracks(allocator, io, file_path);
     defer {

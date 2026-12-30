@@ -135,6 +135,12 @@ fn initScaleFactor() [25]f32 {
 
 pub const LEVEL_3DB: f32 = 0.7071067811865475;
 
+/// ATSC A/52 Table 5.9 Center Mix Level (cmixlev): -3.0 dB, -4.5 dB, -6.0 dB, reserved (-4.5 dB)
+pub const CMIXLEV_TAB: [4]f32 = .{ 0.70710678, 0.59460356, 0.50000000, 0.59460356 };
+
+/// ATSC A/52 Table 5.10 Surround Mix Level (surmixlev): -3.0 dB, -6.0 dB, -inf dB, reserved (-6.0 dB)
+pub const SURMIXLEV_TAB: [4]f32 = .{ 0.70710678, 0.50000000, 0.00000000, 0.50000000 };
+
 pub const AHT_SCALE_FACTOR: [25]f32 = initAhtScaleFactor();
 fn initAhtScaleFactor() [25]f32 {
     var sf: [25]f32 = undefined;

@@ -9,7 +9,6 @@ pub fn runMp3Test(
     allocator: std.mem.Allocator,
     io: std.Io,
     file_path: [:0]const u8,
-    ref_path: []const u8,
     label: []const u8,
     report_filename: []const u8,
     expected_channels: u16,
@@ -87,18 +86,9 @@ pub fn runMp3Test(
     std.debug.print("Decoded {d} MP3 frames ({d} total stereo samples)\n", .{ num_audio_frames, native_pcm.items.len / 2 });
     try testing.expect(num_audio_frames > 0);
 
-    // 3. Load pre-transcoded reference audio PCM (f32le stereo)
-    const ref_file = try std.Io.Dir.cwd().openFile(io, ref_path, .{ .mode = .read_only });
-    defer ref_file.close(io);
-
-    const ref_stat = try ref_file.stat(io);
-    const ref_pcm = try allocator.alloc(f32, ref_stat.size / @sizeOf(f32));
+    // 3. Extract reference audio PCM (f32le stereo) dynamically via FFmpeg
+    const ref_pcm = try test_report.extractFfmpegRefPcm(allocator, io, file_path, false);
     defer allocator.free(ref_pcm);
-
-    const ref_bytes = std.mem.sliceAsBytes(ref_pcm);
-    var ref_buf: [65536]u8 = undefined;
-    var ref_reader = ref_file.reader(io, &ref_buf);
-    try ref_reader.interface.readSliceAll(ref_bytes);
 
     // 4. Alignment & delay matching:
     // MP3 decoders standardly have 529 or 1152 samples of encoder delay (LAME delay)
@@ -178,13 +168,12 @@ pub fn runMp3Test(
     }
 }
 
-test "Mp3Decoder test_video_mp3_stereo: 2.0 Stereo comparison" {
+test "Mp3Decoder audio_mp3_stereo.mkv: 2.0 Stereo comparison" {
     const testing = std.testing;
     try runMp3Test(
         testing.allocator,
         testing.io,
-        "testvideo/test_video_mp3_stereo.mkv",
-        "testvideo/test_video_mp3_stereo_ref.pcm",
+        "tests/fixtures/audio_mp3_stereo.mkv",
         "2.0 Stereo MP3",
         "tmp/mp3_decoding_report.html",
         2,

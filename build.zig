@@ -164,7 +164,7 @@ pub fn build(b: *std.Build) void {
     // Dedicated test step for standalone AC-3 decoding validation with visual reporting
     const ac3_tests = b.addTest(.{
         .root_module = audio_test_mod,
-        .filters = &.{"Ac3Decoder test_video_ac3"},
+        .filters = &.{"Ac3Decoder audio_ac3"},
     });
     const run_ac3_tests = b.addRunArtifact(ac3_tests);
     const test_ac3_step = b.step("test-ac3", "Run standalone AC-3 decoding test with visual reporting");
@@ -173,7 +173,7 @@ pub fn build(b: *std.Build) void {
     // Dedicated test step for standalone EAC-3 decoding validation with visual reporting
     const eac3_tests = b.addTest(.{
         .root_module = audio_test_mod,
-        .filters = &.{"Eac3Decoder test_video_eac3"},
+        .filters = &.{"Eac3Decoder audio_eac3"},
     });
     const run_eac3_tests = b.addRunArtifact(eac3_tests);
     const test_eac3_step = b.step("test-eac3", "Run standalone EAC-3 decoding test with visual reporting");
@@ -182,7 +182,7 @@ pub fn build(b: *std.Build) void {
     // Dedicated test step for standalone AAC decoding validation with visual reporting
     const aac_tests = b.addTest(.{
         .root_module = audio_test_mod,
-        .filters = &.{"AacDecoder test_video_aac"},
+        .filters = &.{"AacDecoder audio_aac"},
     });
     const run_aac_tests = b.addRunArtifact(aac_tests);
     const test_aac_step = b.step("test-aac", "Run standalone AAC decoding test with visual reporting");
@@ -191,7 +191,7 @@ pub fn build(b: *std.Build) void {
     // Dedicated test step for standalone MP3 decoding validation
     const mp3_tests = b.addTest(.{
         .root_module = audio_test_mod,
-        .filters = &.{"Mp3Decoder test_video_mp3"},
+        .filters = &.{"Mp3Decoder audio_mp3"},
     });
     const run_mp3_tests = b.addRunArtifact(mp3_tests);
     const test_mp3_step = b.step("test-mp3", "Run standalone MP3 decoding tests");

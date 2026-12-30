@@ -278,6 +278,10 @@ pub const Ac3Decoder = struct {
     channels: u32 = 6,
     acmod: u3 = 7,
     lfeon: u1 = 1,
+    cmixlev: u2 = 0,
+    surmixlev: u2 = 0,
+    c_lev: f32 = tables.LEVEL_3DB,
+    s_lev: f32 = tables.LEVEL_3DB,
 
     delay: [6][256]f32 = @splat(@splat(0.0)),
     lfsr_state: u32 = 1,
@@ -334,7 +338,6 @@ pub const Ac3Decoder = struct {
         _ = try reader.readBits(u16, 16); // crc1
         const fscod = try reader.readBits(u2, 2);
         if (fscod == 3) return error.InvalidSampleRate;
-        self.sample_rate = tables.SAMPLE_RATES[fscod];
 
         const frmsizecod = try reader.readBits(u6, 6);
         if (frmsizecod >= 38) return error.InvalidFrameSizeCode;
@@ -342,16 +345,23 @@ pub const Ac3Decoder = struct {
         const bsid = try reader.readBits(u5, 5);
         if (bsid > 10) return error.InvalidBitstreamId;
 
+        const halfrate: usize = if (bsid > 8) @as(usize, bsid - 8) else 0;
+        self.sample_rate = tables.SAMPLE_RATES[fscod] >> @intCast(halfrate);
+
         const bsmod = try reader.readBits(u3, 3);
         _ = bsmod;
         self.acmod = try reader.readBits(u3, 3);
 
+        self.cmixlev = 0;
+        self.surmixlev = 0;
         if ((self.acmod & 1) != 0 and self.acmod != 1) {
-            _ = try reader.readBits(u2, 2); // cmixlev
+            self.cmixlev = try reader.readBits(u2, 2);
         }
         if ((self.acmod & 4) != 0) {
-            _ = try reader.readBits(u2, 2); // surmixlev
+            self.surmixlev = try reader.readBits(u2, 2);
         }
+        self.c_lev = tables.CMIXLEV_TAB[self.cmixlev];
+        self.s_lev = tables.SURMIXLEV_TAB[self.surmixlev];
         if (self.acmod == 2) {
             _ = try reader.readBits(u2, 2); // dsurmod
         }
@@ -574,15 +584,15 @@ pub const Ac3Decoder = struct {
 
             if (do_bit_alloc != 0) {
                 if (self.chincpl != 0 and (do_bit_alloc & 64) != 0) {
-                    bitAllocate(fscod, 0, self.bai, self.csnroffst, self.cpl_bai, @intCast(self.cpl_deltbae), &self.cpl_deltba, self.cplstrtbnd, self.cplstrtmant, self.cplendmant, self.cplfleak << 8, self.cplsleak << 8, &self.cpl_exp, &self.cpl_bap);
+                    bitAllocate(fscod, halfrate, self.bai, self.csnroffst, self.cpl_bai, @intCast(self.cpl_deltbae), &self.cpl_deltba, self.cplstrtbnd, self.cplstrtmant, self.cplendmant, self.cplfleak << 8, self.cplsleak << 8, &self.cpl_exp, &self.cpl_bap);
                 }
                 for (0..nfchans) |i| {
                     if ((do_bit_alloc & (@as(u32, 1) << @intCast(i))) != 0 and self.endmant[i] > 0) {
-                        bitAllocate(fscod, 0, self.bai, self.csnroffst, self.fbw_bai[i], @intCast(self.ch_deltbae[i]), &self.fbw_deltba[i], 0, 0, self.endmant[i], 0, 0, &self.fbw_exp[i], &self.fbw_bap[i]);
+                        bitAllocate(fscod, halfrate, self.bai, self.csnroffst, self.fbw_bai[i], @intCast(self.ch_deltbae[i]), &self.fbw_deltba[i], 0, 0, self.endmant[i], 0, 0, &self.fbw_exp[i], &self.fbw_bap[i]);
                     }
                 }
                 if (self.lfeon == 1 and (do_bit_alloc & 32) != 0) {
-                    bitAllocate(fscod, 0, self.bai, self.csnroffst, self.lfe_bai, tables.DELTA_BIT_NONE, &tables.ZERO_DELTBA, 0, 0, 7, 0, 0, &self.lfe_exp, &self.lfe_bap);
+                    bitAllocate(fscod, halfrate, self.bai, self.csnroffst, self.lfe_bai, tables.DELTA_BIT_NONE, &tables.ZERO_DELTBA, 0, 0, 7, 0, 0, &self.lfe_exp, &self.lfe_bap);
                 }
             }
 
@@ -618,12 +628,16 @@ pub const Ac3Decoder = struct {
 
             // IMDCT transform for each full-bandwidth channel (LFE is not used in stereo downmix)
             for (0..nfchans) |i| {
-                imdct.imdct512(&block_samples[i], &self.delay[i]);
+                if (blksw[i] == 1) {
+                    imdct.imdct256(&block_samples[i], &self.delay[i]);
+                } else {
+                    imdct.imdct512(&block_samples[i], &self.delay[i]);
+                }
             }
 
             // Downmix block samples to stereo output
             const blk_offset = blk * 256 * 2;
-            downmixBlockToStereo(self.acmod, nfchans, &block_samples, out_stereo_pcm[blk_offset..][0..512]);
+            downmixBlockToStereo(self.acmod, nfchans, self.c_lev, self.s_lev, &block_samples, out_stereo_pcm[blk_offset..][0..512]);
         }
 
         return 1536;
@@ -655,16 +669,33 @@ pub inline fn rematrixStereo(rematflg: u32, end_remat: usize, block_samples: *[6
     }
 }
 
+/// Returns the Option A downmix normalization factor accounting for `imdct512`/`imdct256`'s 0.5x
+/// per-channel output scale so worst-case correlated full-scale channels stay within [-1.0, 1.0].
+pub inline fn downmixNormScale(acmod: usize, c_lev: f32, s_lev: f32) f32 {
+    return switch (acmod) {
+        7, 5 => @min(1.0, 2.0 / (1.0 + c_lev + s_lev)),
+        3 => @min(1.0, 2.0 / (1.0 + c_lev)),
+        4, 6 => @min(1.0, 2.0 / (1.0 + s_lev)),
+        else => 1.0,
+    };
+}
+
 pub inline fn downmixBlockToStereo(
     acmod: usize,
     nfchans: usize,
+    c_lev: f32,
+    s_lev: f32,
     block_samples: *const [6][256]f32,
     out_stereo: *[512]f32,
 ) void {
     const V8 = @Vector(8, f32);
     const mask_lo = @Vector(8, i32){ 0, -1, 1, -2, 2, -3, 3, -4 };
     const mask_hi = @Vector(8, i32){ 4, -5, 5, -6, 6, -7, 7, -8 };
-    const v_lev: V8 = @splat(tables.LEVEL_3DB);
+    const v_clev: V8 = @splat(c_lev);
+    const v_slev: V8 = @splat(s_lev);
+    const v_norm: V8 = @splat(downmixNormScale(acmod, c_lev, s_lev));
+    const v_neg1: V8 = @splat(-1.0);
+    const v_pos1: V8 = @splat(1.0);
 
     switch (acmod) {
         2 => { // 2/0 Stereo (L, R)
@@ -695,8 +726,10 @@ pub inline fn downmixBlockToStereo(
                 const ls: V8 = block_samples[3][s..][0..8].*;
                 const rs: V8 = block_samples[4][s..][0..8].*;
 
-                const left_8 = dsp.mulAdd(V8, c + ls, v_lev, l);
-                const right_8 = dsp.mulAdd(V8, c + rs, v_lev, r);
+                const c_mix = dsp.mulAdd(V8, c, v_clev, l);
+                const c_mix_r = dsp.mulAdd(V8, c, v_clev, r);
+                const left_8 = std.math.clamp(dsp.mulAdd(V8, ls, v_slev, c_mix) * v_norm, v_neg1, v_pos1);
+                const right_8 = std.math.clamp(dsp.mulAdd(V8, rs, v_slev, c_mix_r) * v_norm, v_neg1, v_pos1);
 
                 out_stereo[s * 2 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_lo);
                 out_stereo[s * 2 + 8 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_hi);
@@ -708,8 +741,8 @@ pub inline fn downmixBlockToStereo(
                 const l: V8 = block_samples[0][s..][0..8].*;
                 const c: V8 = block_samples[1][s..][0..8].*;
                 const r: V8 = block_samples[2][s..][0..8].*;
-                const left_8 = dsp.mulAdd(V8, c, v_lev, l);
-                const right_8 = dsp.mulAdd(V8, c, v_lev, r);
+                const left_8 = std.math.clamp(dsp.mulAdd(V8, c, v_clev, l) * v_norm, v_neg1, v_pos1);
+                const right_8 = std.math.clamp(dsp.mulAdd(V8, c, v_clev, r) * v_norm, v_neg1, v_pos1);
                 out_stereo[s * 2 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_lo);
                 out_stereo[s * 2 + 8 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_hi);
             }
@@ -720,8 +753,8 @@ pub inline fn downmixBlockToStereo(
                 const l: V8 = block_samples[0][s..][0..8].*;
                 const r: V8 = block_samples[1][s..][0..8].*;
                 const sur: V8 = block_samples[2][s..][0..8].*;
-                const left_8 = dsp.mulAdd(V8, sur, v_lev, l);
-                const right_8 = dsp.mulAdd(V8, sur, v_lev, r);
+                const left_8 = std.math.clamp(dsp.mulAdd(V8, sur, v_slev, l) * v_norm, v_neg1, v_pos1);
+                const right_8 = std.math.clamp(dsp.mulAdd(V8, sur, v_slev, r) * v_norm, v_neg1, v_pos1);
                 out_stereo[s * 2 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_lo);
                 out_stereo[s * 2 + 8 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_hi);
             }
@@ -733,9 +766,9 @@ pub inline fn downmixBlockToStereo(
                 const c: V8 = block_samples[1][s..][0..8].*;
                 const r: V8 = block_samples[2][s..][0..8].*;
                 const sur: V8 = block_samples[3][s..][0..8].*;
-                const cs = (c + sur) * v_lev;
-                const left_8 = l + cs;
-                const right_8 = r + cs;
+                const cs = dsp.mulAdd(V8, c, v_clev, sur * v_slev);
+                const left_8 = std.math.clamp((l + cs) * v_norm, v_neg1, v_pos1);
+                const right_8 = std.math.clamp((r + cs) * v_norm, v_neg1, v_pos1);
                 out_stereo[s * 2 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_lo);
                 out_stereo[s * 2 + 8 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_hi);
             }
@@ -747,8 +780,8 @@ pub inline fn downmixBlockToStereo(
                 const r: V8 = block_samples[1][s..][0..8].*;
                 const ls: V8 = block_samples[2][s..][0..8].*;
                 const rs: V8 = block_samples[3][s..][0..8].*;
-                const left_8 = dsp.mulAdd(V8, ls, v_lev, l);
-                const right_8 = dsp.mulAdd(V8, rs, v_lev, r);
+                const left_8 = std.math.clamp(dsp.mulAdd(V8, ls, v_slev, l) * v_norm, v_neg1, v_pos1);
+                const right_8 = std.math.clamp(dsp.mulAdd(V8, rs, v_slev, r) * v_norm, v_neg1, v_pos1);
                 out_stereo[s * 2 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_lo);
                 out_stereo[s * 2 + 8 ..][0..8].* = @shuffle(f32, left_8, right_8, mask_hi);
             }

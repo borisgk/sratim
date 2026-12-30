@@ -22,6 +22,38 @@ pub const ChannelStats = struct {
     snr_r: f64,
 };
 
+/// Decodes the first audio track of `media_path` to stereo f32le PCM via FFmpeg
+/// and returns an `f32`-aligned slice owned by `allocator`.
+pub fn extractFfmpegRefPcm(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    media_path: []const u8,
+    disable_drc: bool,
+) ![]f32 {
+    const argv_with_drc = [_][]const u8{
+        "ffmpeg", "-v", "error", "-drc_scale", "0", "-i", media_path, "-map", "0:a:0", "-ac", "2", "-f", "f32le", "pipe:1",
+    };
+    const argv_plain = [_][]const u8{
+        "ffmpeg", "-v", "error", "-i", media_path, "-map", "0:a:0", "-ac", "2", "-f", "f32le", "pipe:1",
+    };
+    const res = try std.process.run(allocator, io, .{
+        .argv = if (disable_drc) &argv_with_drc else &argv_plain,
+        .stdout_limit = .limited(32 * 1024 * 1024),
+    });
+    defer allocator.free(res.stdout);
+    defer allocator.free(res.stderr);
+
+    switch (res.term) {
+        .exited => |code| if (code != 0) return error.FfmpegFailed,
+        else => return error.FfmpegFailed,
+    }
+
+    const num_floats = res.stdout.len / @sizeOf(f32);
+    const pcm = try allocator.alloc(f32, num_floats);
+    @memcpy(std.mem.sliceAsBytes(pcm), res.stdout[0 .. num_floats * @sizeOf(f32)]);
+    return pcm;
+}
+
 pub fn calculateStats(
     native: []const f32,
     ffmpeg: []const f32,
