@@ -69,7 +69,7 @@ pub fn handleStream(
                                 for (vt.samples) |s| {
                                     if (s.is_sync) {
                                         if (s.pts_sec <= start_time) {
-                                            actual_start = s.pts_sec;
+                                            actual_start = @max(0.0, s.pts_sec);
                                         } else {
                                             break;
                                         }

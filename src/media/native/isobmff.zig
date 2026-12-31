@@ -15,6 +15,7 @@ pub const StscEntry = types.StscEntry;
 pub const SubtitleSample = types.SubtitleSample;
 pub const Mp4SubtitleTrack = types.Mp4SubtitleTrack;
 pub const MediaSample = types.MediaSample;
+pub const EditListInfo = types.EditListInfo;
 pub const Mp4MediaTrack = types.Mp4MediaTrack;
 pub const Mp4SubtitleTrackInfo = types.Mp4SubtitleTrackInfo;
 pub const Mp4Media = types.Mp4Media;
@@ -33,6 +34,7 @@ pub const buildMediaSampleList = samples.buildMediaSampleList;
 
 // Re-export track and container parsers
 pub const parseSubtitleTrackBox = tracks.parseSubtitleTrackBox;
+pub const parseEdtsBox = tracks.parseEdtsBox;
 pub const parseGenericTrackBox = tracks.parseGenericTrackBox;
 pub const parseTrackMetadataOnly = tracks.parseTrackMetadataOnly;
 pub const parseMp4SubtitleTrack = parser.parseMp4SubtitleTrack;

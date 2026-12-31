@@ -61,6 +61,35 @@ pub const MediaSample = struct {
     ctts_offset: i32 = 0,
 };
 
+pub const EditListInfo = struct {
+    empty_duration_movie_ticks: u64 = 0,
+    media_time_offset: i64 = 0,
+    has_edit_list: bool = false,
+
+    pub fn shiftTicks(self: EditListInfo, movie_timescale: u32, track_timescale: u32) i64 {
+        if (!self.has_edit_list) return 0;
+        const m_ts: i128 = if (movie_timescale > 0) movie_timescale else 1000;
+        const t_ts: i128 = track_timescale;
+        const delay_ticks: i128 = if (self.empty_duration_movie_ticks > 0 and t_ts > 0)
+            @divTrunc(@as(i128, self.empty_duration_movie_ticks) * t_ts + @divTrunc(m_ts, 2), m_ts)
+        else
+            0;
+        const shift: i128 = delay_ticks - @as(i128, self.media_time_offset);
+        return std.math.cast(i64, shift) orelse if (shift > 0) std.math.maxInt(i64) else std.math.minInt(i64);
+    }
+
+    pub fn shiftSec(self: EditListInfo, movie_timescale: u32, track_timescale: u32) f64 {
+        if (!self.has_edit_list) return 0.0;
+        const m_ts: f64 = @floatFromInt(if (movie_timescale > 0) movie_timescale else 1000);
+        const delay_sec = @as(f64, @floatFromInt(self.empty_duration_movie_ticks)) / m_ts;
+        const media_sec = if (track_timescale > 0)
+            @as(f64, @floatFromInt(self.media_time_offset)) / @as(f64, @floatFromInt(track_timescale))
+        else
+            0.0;
+        return delay_sec - media_sec;
+    }
+};
+
 pub const Mp4MediaTrack = struct {
     track_id: u32,
     stream_idx: usize,
@@ -71,6 +100,7 @@ pub const Mp4MediaTrack = struct {
     height: u32 = 0,
     volume: u16 = 0,
     language: [4]u8 = "und\x00".*,
+    edit_list: EditListInfo = .{},
     stsd_raw: []u8,
     samples: []MediaSample,
     sync_sample_indices: []u32,

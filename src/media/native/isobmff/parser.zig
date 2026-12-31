@@ -99,6 +99,14 @@ pub fn parseMp4MetadataOnly(
     return parseMp4MediaFromReader(allocator, &file_reader, false);
 }
 
+fn applyEditListToTrack(track: *Mp4MediaTrack, movie_timescale: u32) void {
+    if (!track.edit_list.has_edit_list or track.timescale == 0) return;
+    const shift_sec = track.edit_list.shiftSec(movie_timescale, track.timescale);
+    for (track.samples) |*sample| {
+        sample.pts_sec += shift_sec;
+    }
+}
+
 /// Parses MP4 tracks from an already-opened `std.Io.File.Reader`, optionally skipping sample tables.
 pub fn parseMp4MediaFromReader(
     allocator: std.mem.Allocator,
@@ -181,6 +189,9 @@ pub fn parseMp4MediaFromReader(
         }
     }
 
+    if (video_track) |*vt| applyEditListToTrack(vt, media_timescale);
+    for (audio_tracks.items) |*at| applyEditListToTrack(at, media_timescale);
+
     const owned_audio = try audio_tracks.toOwnedSlice(allocator);
     errdefer {
         for (owned_audio) |*at| at.deinit(allocator);
@@ -217,13 +228,29 @@ pub fn findMp4KeyframePts(
         const box = (try readBoxHeader(r, file_reader.logicalPos())) orelse break;
 
         if (isFourCC(box.type, "moov")) {
+            var media_timescale: u32 = 1000;
             var moov_rem = box.dataSize();
             while (moov_rem >= 8) {
                 const moov_child = (try readChildBoxHeader(r, file_reader.logicalPos(), &moov_rem)) orelse break;
                 const child_data_size = @min(moov_child.dataSize(), moov_rem);
 
-                if (isFourCC(moov_child.type, "trak")) {
-                    const res = try parseVideoTrackKeyframes(allocator, r, moov_child, start_time);
+                if (isFourCC(moov_child.type, "mvhd")) {
+                    if (child_data_size >= 16) {
+                        var mvhd_buf: [32]u8 = undefined;
+                        const to_read = @min(child_data_size, mvhd_buf.len);
+                        try r.readSliceAll(mvhd_buf[0..to_read]);
+                        const version = mvhd_buf[0];
+                        if (version == 0 and to_read >= 16) {
+                            media_timescale = std.mem.readInt(u32, mvhd_buf[12..16], .big);
+                        } else if (version == 1 and to_read >= 24) {
+                            media_timescale = std.mem.readInt(u32, mvhd_buf[20..24], .big);
+                        }
+                        try skipBytes(r, child_data_size - to_read);
+                    } else {
+                        try skipBytes(r, child_data_size);
+                    }
+                } else if (isFourCC(moov_child.type, "trak")) {
+                    const res = try parseVideoTrackKeyframes(allocator, r, moov_child, media_timescale, start_time);
                     if (res) |pts| {
                         return pts;
                     }
@@ -246,11 +273,13 @@ fn parseVideoTrackKeyframes(
     allocator: std.mem.Allocator,
     r: *std.Io.Reader,
     trak_box: BoxHeader,
+    movie_timescale: u32,
     start_time: f64,
 ) !?f64 {
     var trak_rem = trak_box.dataSize();
     var timescale: u32 = 1000;
     var is_video = false;
+    var edit_list: types.EditListInfo = .{};
 
     var stts_list = std.ArrayList(SttsEntry).empty;
     defer stts_list.deinit(allocator);
@@ -266,7 +295,9 @@ fn parseVideoTrackKeyframes(
         const child = (try readChildBoxHeader(r, 0, &trak_rem)) orelse break;
         const child_data_size = @min(child.dataSize(), trak_rem);
 
-        if (isFourCC(child.type, "mdia")) {
+        if (isFourCC(child.type, "edts")) {
+            edit_list = try tracks.parseEdtsBox(r, child_data_size);
+        } else if (isFourCC(child.type, "mdia")) {
             var mdia_rem = child_data_size;
             while (mdia_rem >= 8) {
                 const mdia_child = (try readChildBoxHeader(r, 0, &mdia_rem)) orelse break;
@@ -396,7 +427,8 @@ fn parseVideoTrackKeyframes(
         return null;
     }
 
-    return calculateKeyframePts(timescale, stts_list.items, ctts_list.items, stss_list.items, has_stss, start_time);
+    const edit_shift_sec = edit_list.shiftSec(movie_timescale, timescale);
+    return calculateKeyframePts(timescale, stts_list.items, ctts_list.items, stss_list.items, has_stss, edit_shift_sec, start_time);
 }
 
 fn calculateKeyframePts(
@@ -405,6 +437,7 @@ fn calculateKeyframePts(
     ctts: []const CttsEntry,
     stss: []const u32,
     has_stss: bool,
+    edit_shift_sec: f64,
     start_time: f64,
 ) f64 {
     const ts_f = @as(f64, @floatFromInt(timescale));
@@ -474,7 +507,7 @@ fn calculateKeyframePts(
                 }
             }
 
-            const pts_sec = @as(f64, @floatFromInt(pts_val)) / ts_f;
+            const pts_sec = @as(f64, @floatFromInt(pts_val)) / ts_f + edit_shift_sec;
             if (pts_sec <= start_time) {
                 best_pts = pts_sec;
             } else {
@@ -482,7 +515,7 @@ fn calculateKeyframePts(
             }
         }
 
-        return best_pts;
+        return @max(0.0, best_pts);
     } else {
         if (timescale == 0) return 0.0;
         var current_dts: u64 = 0;
@@ -490,18 +523,18 @@ fn calculateKeyframePts(
 
         if (ctts.len == 0) {
             // O(1) per stts entry when no CTTS table is present (MED-05)
-            const target_dts_f = start_time * ts_f;
+            const target_dts_f = (start_time - edit_shift_sec) * ts_f;
             for (stts) |entry| {
                 if (entry.count == 0) continue;
-                const start_sec = @as(f64, @floatFromInt(current_dts)) / ts_f;
-                if (start_sec > start_time) return best_pts;
+                const start_sec = @as(f64, @floatFromInt(current_dts)) / ts_f + edit_shift_sec;
+                if (start_sec > start_time) return @max(0.0, best_pts);
                 if (entry.delta == 0) {
                     best_pts = start_sec;
                     continue;
                 }
                 const entry_span: u64 = @as(u64, entry.count - 1) * @as(u64, entry.delta);
                 const last_dts = current_dts +| entry_span;
-                const last_sec = @as(f64, @floatFromInt(last_dts)) / ts_f;
+                const last_sec = @as(f64, @floatFromInt(last_dts)) / ts_f + edit_shift_sec;
                 if (last_sec <= start_time) {
                     best_pts = last_sec;
                     current_dts = current_dts +| (@as(u64, entry.count) * @as(u64, entry.delta));
@@ -510,10 +543,10 @@ fn calculateKeyframePts(
                     const steps: u64 = if (diff_ticks > 0) @intFromFloat(@floor(diff_ticks / @as(f64, @floatFromInt(entry.delta)))) else 0;
                     const clamped_steps = @min(steps, @as(u64, entry.count - 1));
                     const best_dts = current_dts +| (clamped_steps * @as(u64, entry.delta));
-                    return @as(f64, @floatFromInt(best_dts)) / ts_f;
+                    return @max(0.0, @as(f64, @floatFromInt(best_dts)) / ts_f + edit_shift_sec);
                 }
             }
-            return best_pts;
+            return @max(0.0, best_pts);
         }
 
         var ctts_idx: usize = 0;
@@ -523,7 +556,7 @@ fn calculateKeyframePts(
 
         for (stts) |entry| {
             for (0..entry.count) |_| {
-                if (scanned >= max_scan) return best_pts;
+                if (scanned >= max_scan) return @max(0.0, best_pts);
                 scanned += 1;
                 var pts_val: u64 = current_dts;
                 if (ctts_idx < ctts.len) {
@@ -535,15 +568,15 @@ fn calculateKeyframePts(
                         if (ctts_idx < ctts.len) ctts_rem = ctts[ctts_idx].count;
                     }
                 }
-                const pts_sec = @as(f64, @floatFromInt(pts_val)) / ts_f;
+                const pts_sec = @as(f64, @floatFromInt(pts_val)) / ts_f + edit_shift_sec;
                 if (pts_sec <= start_time) {
                     best_pts = pts_sec;
                 } else {
-                    return best_pts;
+                    return @max(0.0, best_pts);
                 }
                 current_dts += entry.delta;
             }
         }
-        return best_pts;
+        return @max(0.0, best_pts);
     }
 }

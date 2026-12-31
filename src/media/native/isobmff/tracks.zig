@@ -272,6 +272,83 @@ pub fn parseSubtitleTrackBox(
     };
 }
 
+/// Parses an `edts` container box and extracts leading empty-edit delay and initial `media_time`
+/// from its `elst` (version 0 or version 1) child box.
+pub fn parseEdtsBox(r: *std.Io.Reader, edts_data_size: u64) !types.EditListInfo {
+    var info: types.EditListInfo = .{};
+    var edts_rem = edts_data_size;
+
+    while (edts_rem >= 8) {
+        const child = (try readChildBoxHeader(r, 0, &edts_rem)) orelse break;
+        const child_data_size = @min(child.dataSize(), edts_rem);
+
+        if (isFourCC(child.type, "elst")) {
+            if (child_data_size >= 8) {
+                var hdr: [8]u8 = undefined;
+                try r.readSliceAll(&hdr);
+                const version = hdr[0];
+                const entry_count = std.mem.readInt(u32, hdr[4..8], .big);
+                var rem_bytes = child_data_size - 8;
+                var found_media_edit = false;
+
+                if (version == 0) {
+                    const entry_size: u64 = 12;
+                    for (0..entry_count) |_| {
+                        if (rem_bytes < entry_size) break;
+                        var row: [12]u8 = undefined;
+                        try r.readSliceAll(&row);
+                        rem_bytes -= entry_size;
+                        if (!found_media_edit) {
+                            const seg_dur: u64 = std.mem.readInt(u32, row[0..4], .big);
+                            const media_time: i64 = std.mem.readInt(i32, row[4..8], .big);
+                            if (media_time == -1) {
+                                info.empty_duration_movie_ticks +|= seg_dur;
+                                info.has_edit_list = true;
+                            } else if (media_time >= 0) {
+                                info.media_time_offset = media_time;
+                                info.has_edit_list = true;
+                                found_media_edit = true;
+                            }
+                        }
+                    }
+                } else if (version == 1) {
+                    const entry_size: u64 = 20;
+                    for (0..entry_count) |_| {
+                        if (rem_bytes < entry_size) break;
+                        var row: [20]u8 = undefined;
+                        try r.readSliceAll(&row);
+                        rem_bytes -= entry_size;
+                        if (!found_media_edit) {
+                            const seg_dur = std.mem.readInt(u64, row[0..8], .big);
+                            const media_time = std.mem.readInt(i64, row[8..16], .big);
+                            if (media_time == -1) {
+                                info.empty_duration_movie_ticks +|= seg_dur;
+                                info.has_edit_list = true;
+                            } else if (media_time >= 0) {
+                                info.media_time_offset = media_time;
+                                info.has_edit_list = true;
+                                found_media_edit = true;
+                            }
+                        }
+                    }
+                }
+                try skipBytes(r, rem_bytes);
+            } else {
+                try skipBytes(r, child_data_size);
+            }
+        } else {
+            try skipBytes(r, child_data_size);
+        }
+        edts_rem -= child_data_size;
+    }
+
+    if (edts_rem > 0) {
+        try skipBytes(r, edts_rem);
+    }
+
+    return info;
+}
+
 /// Parses a generic media track (video or audio) extracting complete sample tables and headers.
 pub fn parseGenericTrackBox(
     allocator: std.mem.Allocator,
@@ -310,6 +387,7 @@ fn parseGenericTrackBoxImpl(
     var volume: u16 = 0;
     var language: [4]u8 = "und\x00".*;
     var handler_type: [4]u8 = [_]u8{ 0, 0, 0, 0 };
+    var edit_list: types.EditListInfo = .{};
     var stsd_raw = std.ArrayList(u8).empty;
     defer stsd_raw.deinit(allocator);
 
@@ -357,6 +435,8 @@ fn parseGenericTrackBoxImpl(
                 height = std.mem.readInt(u32, tkhd_buf[92..96], .big) >> 16;
             }
             try skipBytes(r, child_data_size - to_read);
+        } else if (isFourCC(child.type, "edts")) {
+            edit_list = try parseEdtsBox(r, child_data_size);
         } else if (isFourCC(child.type, "mdia")) {
             var mdia_rem = child_data_size;
             while (mdia_rem >= 8) {
@@ -648,6 +728,7 @@ fn parseGenericTrackBoxImpl(
         .height = height,
         .volume = volume,
         .language = language,
+        .edit_list = edit_list,
         .stsd_raw = try stsd_raw.toOwnedSlice(allocator),
         .samples = samples_res,
         .sync_sample_indices = sync_indices,

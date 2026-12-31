@@ -68,6 +68,87 @@ pub fn canStreamParsedMp4(
     return true;
 }
 
+pub const SeekAlignment = struct {
+    start_v_idx: usize,
+    start_a_idx: usize,
+    seek_base_video_dts: u64,
+    seek_base_audio_dts: i64,
+    initial_audio_offset_ticks: u64,
+};
+
+/// Computes video/audio starting sample indices and base DTS origins aligned across
+/// both tracks' MP4 `edts`/`elst` edit lists (MED-20).
+pub fn computeSeekAlignment(
+    movie_timescale: u32,
+    video_track: isobmff.Mp4MediaTrack,
+    audio_track_opt: ?isobmff.Mp4MediaTrack,
+    start_time: f64,
+) SeekAlignment {
+    var start_v_idx: usize = 0;
+    const target_start = @max(0.0, start_time);
+    if (start_time > 0.0 or video_track.edit_list.has_edit_list) {
+        var best_v_idx: usize = 0;
+        for (video_track.samples, 0..) |s, idx| {
+            if (s.is_sync) {
+                if (s.pts_sec <= target_start) {
+                    best_v_idx = idx;
+                } else {
+                    break;
+                }
+            }
+        }
+        start_v_idx = best_v_idx;
+    }
+
+    const seek_base_video_dts = video_track.samples[start_v_idx].dts;
+    const v_start_movie_pts_sec = video_track.samples[start_v_idx].pts_sec;
+
+    var start_a_idx: usize = 0;
+    var seek_base_audio_dts: i64 = 0;
+    var initial_audio_offset_ticks: u64 = 0;
+
+    if (audio_track_opt) |at| {
+        if (at.samples.len > 0) {
+            const v_shift_ticks = video_track.edit_list.shiftTicks(movie_timescale, video_track.timescale);
+            const v_origin_ticks: i128 = @as(i128, seek_base_video_dts) + @as(i128, v_shift_ticks);
+            const scaled_origin_a_ticks: i128 = if (video_track.timescale > 0 and at.timescale > 0) blk: {
+                const v_ts: i128 = video_track.timescale;
+                const a_ts: i128 = at.timescale;
+                const num = v_origin_ticks * a_ts;
+                const half = @divTrunc(v_ts, 2);
+                break :blk @divTrunc(if (num >= 0) num + half else num - half, v_ts);
+            } else 0;
+
+            const a_shift_ticks = at.edit_list.shiftTicks(movie_timescale, at.timescale);
+            const seek_base_audio_dts_i128 = scaled_origin_a_ticks - @as(i128, a_shift_ticks);
+            seek_base_audio_dts = std.math.cast(i64, seek_base_audio_dts_i128) orelse 0;
+
+            var found_a = false;
+            for (at.samples, 0..) |s, idx| {
+                if (@as(i128, s.dts) >= seek_base_audio_dts_i128 and s.pts_sec >= v_start_movie_pts_sec - 1e-6) {
+                    start_a_idx = idx;
+                    const diff: i128 = @as(i128, s.dts) - seek_base_audio_dts_i128;
+                    initial_audio_offset_ticks = if (diff > 0) @intCast(diff) else 0;
+                    found_a = true;
+                    break;
+                }
+            }
+            if (!found_a) {
+                start_a_idx = at.samples.len;
+                initial_audio_offset_ticks = 0;
+            }
+        }
+    }
+
+    return .{
+        .start_v_idx = start_v_idx,
+        .start_a_idx = start_a_idx,
+        .seek_base_video_dts = seek_base_video_dts,
+        .seek_base_audio_dts = seek_base_audio_dts,
+        .initial_audio_offset_ticks = initial_audio_offset_ticks,
+    };
+}
+
 /// Checks whether an MP4 file can be streamed natively (valid tracks and supported audio).
 pub fn canStreamMp4Natively(
     allocator: std.mem.Allocator,
@@ -181,43 +262,9 @@ pub fn streamMp4WithMedia(
         streamer.logStreamStatus(file_path, audio_idx_requested, "Native MP4 Slicer", "Zero-copy passthrough", "None (no audio track)");
     }
 
-    // 2. Resolve seek keyframe for video
-    var start_v_idx: usize = 0;
-    if (start_time > 0.0) {
-        var best_v_idx: usize = 0;
-        for (video_track.samples, 0..) |s, idx| {
-            if (s.is_sync) {
-                if (s.pts_sec <= start_time) {
-                    best_v_idx = idx;
-                } else {
-                    break;
-                }
-            }
-        }
-        start_v_idx = best_v_idx;
-    }
-
-    const seek_base_video_dts = video_track.samples[start_v_idx].dts;
-    const seek_base_video_pts_sec = video_track.samples[start_v_idx].pts_sec;
-
-    // 3. Resolve seek start sample for audio
-    var start_a_idx: usize = 0;
-    var seek_base_audio_dts: u64 = 0;
-
-    if (selected_audio_track) |at| {
-        if (at.samples.len > 0 and start_time > 0.0) {
-            var best_a_idx: usize = 0;
-            for (at.samples, 0..) |s, idx| {
-                if (s.pts_sec <= seek_base_video_pts_sec) {
-                    best_a_idx = idx;
-                } else {
-                    break;
-                }
-            }
-            start_a_idx = best_a_idx;
-            seek_base_audio_dts = at.samples[start_a_idx].dts;
-        }
-    }
+    // 2 & 3. Resolve seek start samples and edit-list-aligned base DTS origins (MED-20)
+    const seek_align = computeSeekAlignment(media.timescale, video_track, selected_audio_track, start_time);
+    const seek_base_video_dts = seek_align.seek_base_video_dts;
 
     // 4. Write Initialization Segment (ftyp + moov)
     const init_segment = try fmp4_muxer.buildInitSegment(allocator, video_track, mux_audio_track_opt);
@@ -246,9 +293,13 @@ pub fn streamMp4WithMedia(
     }
 
     var seq_num: u32 = 1;
-    var current_v_idx = start_v_idx;
-    var current_a_idx = start_a_idx;
-    var running_transcoded_audio_samples: u64 = 0;
+    var current_v_idx = seek_align.start_v_idx;
+    var current_a_idx = seek_align.start_a_idx;
+    const initial_transcoded_audio_offset: u64 = if (needs_audio_transcode and selected_audio_track != null and selected_audio_track.?.timescale > 0) blk: {
+        const out_ts: u64 = if (mux_audio_track_opt) |mat| (if (mat.timescale > 0) mat.timescale else 48000) else 48000;
+        break :blk @intCast((@as(u128, seek_align.initial_audio_offset_ticks) * out_ts) / selected_audio_track.?.timescale);
+    } else 0;
+    var running_transcoded_audio_samples: u64 = initial_transcoded_audio_offset;
 
     // 5. Stream Fragments (One fragment per video GOP)
     while (current_v_idx < video_track.samples.len) {
@@ -285,7 +336,7 @@ pub fn streamMp4WithMedia(
         if (needs_audio_transcode and audio_transcoder != null and video_track.timescale > 0) {
             const current_v_dts = video_track.samples[current_v_idx].dts -| seek_base_video_dts;
             const a_timescale: u64 = if (mux_audio_track_opt) |at| (if (at.timescale > 0) at.timescale else 48000) else 48000;
-            const expected_audio_samples = (current_v_dts * a_timescale) / video_track.timescale;
+            const expected_audio_samples = initial_transcoded_audio_offset + (current_v_dts * a_timescale) / video_track.timescale;
             const DRIFT_THRESHOLD_SAMPLES: u64 = 48000; // 1000ms
             if (expected_audio_samples > running_transcoded_audio_samples + DRIFT_THRESHOLD_SAMPLES) {
                 const gap_samples = @min(expected_audio_samples - running_transcoded_audio_samples, a_timescale * 10);
@@ -342,12 +393,12 @@ pub fn streamMp4WithMedia(
         for (out_a_slice) |s| total_a_bytes += s.size;
 
         const base_video_dts = video_track.samples[current_v_idx].dts - seek_base_video_dts;
-        const base_audio_dts = if (needs_audio_transcode)
+        const base_audio_dts: u64 = if (needs_audio_transcode)
             running_transcoded_audio_samples
-        else if (a_slice.len > 0)
-            a_slice[0].dts - seek_base_audio_dts
-        else
-            0;
+        else if (a_slice.len > 0) blk: {
+            const diff: i128 = @as(i128, a_slice[0].dts) - @as(i128, seek_align.seek_base_audio_dts);
+            break :blk if (diff > 0) @intCast(diff) else 0;
+        } else 0;
 
         if (needs_audio_transcode) {
             running_transcoded_audio_samples += @as(u64, transcoded_audio_frames.items.len) * 1024;
