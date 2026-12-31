@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="__CSRF_TOKEN__">
     <title>__LIBRARY_NAME__ — סרטים</title>
     <style>__INLINE_CSS__</style>
 </head>
@@ -19,12 +20,15 @@
                 </a>
                 <div class="lib-topbar-actions">
                     __RESCAN_BTN__
-                    <a href="/logout" class="lib-nav-pill logout-link">
-                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
-                            <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round"/>
-                        </svg>
-                        Logout
-                    </a>
+                    <form method="POST" action="/logout" class="logout-form">
+                        <input type="hidden" name="_csrf" value="__CSRF_TOKEN__">
+                        <button type="submit" class="lib-nav-pill logout-link">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                                <path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9" stroke-linecap="round" stroke-linejoin="round"/>
+                            </svg>
+                            Logout
+                        </button>
+                    </form>
                 </div>
             </header>
 
@@ -220,7 +224,7 @@
                 try {
                     const res = await fetch('/api/metadata/auto-link', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify(payload)
                     });
                     
@@ -305,7 +309,7 @@
             try {
                 const res = await fetch('/api/metadata/manual-link', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                     body: JSON.stringify(payload)
                 });
 
@@ -344,7 +348,7 @@
                 try {
                     const res = await fetch('/api/metadata/refetch-credits', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify(payload)
                     });
 
@@ -380,7 +384,7 @@
                 try {
                     const res = await fetch('/api/library/rescan', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify({ library_id: libId })
                     });
 
@@ -458,7 +462,7 @@
                 try {
                     const res = await fetch('/api/library/rename', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify({ library_id: libId, name: newName })
                     });
 
@@ -526,7 +530,7 @@
                     try {
                         const res = await fetch('/api/library/delete', {
                             method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
+                            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                             body: JSON.stringify({ library_id: libId })
                         });
 

@@ -10,6 +10,7 @@ pub fn serveUnmatchedPage(
     request: *std.http.Server.Request,
     allocator: std.mem.Allocator,
     database: *db_mod.Database,
+    csrf_token: []const u8,
 ) !void {
     const items = try unmatched_db.getUnmatchedItems(database, allocator);
     defer {
@@ -93,6 +94,7 @@ pub fn serveUnmatchedPage(
         .INLINE_CSS = global_css,
         .UNMATCHED_ROWS = rows_buf.items,
         .TOTAL_UNMATCHED_COUNT = count_str,
+        .CSRF_TOKEN = csrf_token,
     });
 
     request.respond(html_content, .{

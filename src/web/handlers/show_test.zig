@@ -54,6 +54,7 @@ test "show template renders season tabs and cast when provided" {
             .CAST_HTML = cast_html,
             .SHOW_BACKDROP_HTML = "",
             .ADMIN_ACTIONS_HTML = "",
+            .CSRF_TOKEN = "",
         });
         defer allocator.free(rendered);
 
@@ -108,6 +109,7 @@ test "show template renders season tabs and cast when provided" {
             .CAST_HTML = cast_html,
             .SHOW_BACKDROP_HTML = "",
             .ADMIN_ACTIONS_HTML = "",
+            .CSRF_TOKEN = "",
         });
         defer allocator.free(rendered);
 

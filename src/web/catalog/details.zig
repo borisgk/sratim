@@ -14,6 +14,7 @@ pub fn generateDetailsHtml(
     database: *db_mod.Database,
     movie_id: i64,
     username: []const u8,
+    csrf_token: []const u8,
 ) ![]u8 {
     const template = @embedFile("../templates/details.html");
     const info_opt = try metadata_mod.getMovieInfoById(database, allocator, movie_id);
@@ -261,6 +262,7 @@ pub fn generateDetailsHtml(
         .RESUME_BTN = resume_btn_buf.items,
         .LIB_ID = lib_id_str,
         .LIBRARY_NAME = escaped_lib_name,
+        .CSRF_TOKEN = csrf_token,
         .APP_VERSION = build_options.version,
     });
 }

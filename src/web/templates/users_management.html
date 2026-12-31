@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="__CSRF_TOKEN__">
     <title>User Management - Sratim</title>
     <style>__INLINE_CSS__</style>
 </head>
@@ -38,6 +39,7 @@
                     Add New User
                 </h3>
                 <form method="POST" action="/admin/users/create" class="user-form">
+                    <input type="hidden" name="_csrf" value="__CSRF_TOKEN__">
                     <div class="form-group">
                         <label for="username">Username</label>
                         <input type="text" id="username" name="username" required placeholder="e.g. john_doe" autocomplete="off">
@@ -105,6 +107,7 @@
                 </button>
             </div>
             <form method="POST" action="/admin/users/reset-password">
+                <input type="hidden" name="_csrf" value="__CSRF_TOKEN__">
                 <input type="hidden" id="reset-user-id" name="user_id" value="">
                 <div class="form-group">
                     <label>User: <strong id="reset-user-name" style="color: #c084fc;"></strong></label>

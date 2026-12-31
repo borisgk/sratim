@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="__CSRF_TOKEN__">
     <title>Sratim — __PERSON_NAME__</title>
     <style>__INLINE_CSS__</style>
 </head>
@@ -109,7 +110,8 @@
                 btn.disabled = true;
 
                 fetch('/api/metadata/person/refresh?id=' + encodeURIComponent(personId), {
-                    method: 'POST'
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' }
                 })
                 .then(function(res) {
                     if (!res.ok) throw new Error('Refresh failed (HTTP ' + res.status + ')');

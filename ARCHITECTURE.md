@@ -161,7 +161,11 @@ The `src/db/` module exposes ergonomic, thread-safe functions that abstract `Sra
    - Any mutating operation on `SratimStorage` (`addLibrary`, `renameLibrary`, `deleteLibrary`, `addOrUpdateMovie`, etc.) must be committed to the snapshot (`cat.snapshot() catch {}`) to maintain durability across restarts.
    - When deleting a parent entity (e.g., a library or a TV show), cascade the deletion to its children (`movies`, `shows`, `episodes`, `credits`) and deinitialize their heap memory with `self.allocator`.
 
-4. **Security & Role-Based Access Control**:
+4. **Security & Role-Based Access Control ([`src/web/security.zig`](file:///Users/borisk/Programming/Zig/sratim/src/web/security.zig))**:
+   - **Authentication**: Supports both `Authorization: Bearer <token>` (preferred for API v1 clients) and `Cookie: session=<token>` (with conditional `; Secure` via `config.secure_cookies` or trusted-proxy `X-Forwarded-Proto: https`).
+   - **CSRF & Logout**: Session-bound HMAC-SHA256 CSRF tokens exposed via `<meta name="csrf-token">` and `_csrf` hidden form inputs are enforced on cookie-authenticated mutations (Bearer requests are exempt; shared API routes `/api/watch/event` and `/api/v1/*` temporarily allow native non-browser clients lacking `Origin`/`Sec-Fetch-Site`/`Referer` until Stage 2 cutover). `/logout` requires `POST` + CSRF and emits `Clear-Site-Data`.
+   - **Rate Limiting & Trusted Proxies**: `config.trusted_proxies` gates `X-Forwarded-For` / `X-Real-IP` / `X-Forwarded-Proto` trust against the real TCP peer IP. `LoginRateLimiter` enforces sliding-window escalating backoff (`429 Too Many Requests` + `Retry-After`) on `POST /login` and `POST /api/v1/login`.
+   - **Playback Tokens (Phase A Additive)**: Stateless HMAC-SHA256 scoped `play_token` (`{m|e}.{id}.{exp}.{sig}`, 6h TTL, persisted secret in `config.playback_secret` or `.sratim/playback_secret`) is returned by `GET /api/v1/movie`, `GET /api/v1/episode`, `GET /api/v1/playback-token`, and embedded in `/player`, and verified when `?token=` is supplied on `/stream`, `/subtitles`, and `/api/v1/play`.
    - Any route modifying system state, scanning folders, or performing administrative actions must guard with `if (!session_info.is_admin) return 403 Forbidden`.
    - Admin-only UI buttons (Rescan, Rename, Delete) must only be rendered into HTML when `is_admin == true`.
 

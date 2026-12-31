@@ -147,6 +147,7 @@
             audioMenu,
             subtitleTracks,
             mediaQuery,
+            playToken,
             getAbsoluteTime,
             getCurrentTrackId,
             setCurrentTrackId,
@@ -254,7 +255,8 @@
                         }
                     };
 
-                    const subUrl = `/subtitles?${mediaQuery}&track=${trackId}`;
+                    const tokenParam = playToken ? `&token=${encodeURIComponent(playToken)}` : '';
+                    const subUrl = `/subtitles?${mediaQuery}&track=${trackId}${tokenParam}`;
                     fetch(subUrl, { signal: this.abortController.signal })
                         .then(async (r) => {
                             if (!r.ok || !r.body || this._fetchGen !== fetchId) return;

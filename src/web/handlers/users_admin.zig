@@ -3,6 +3,7 @@ const db_mod = @import("../../db/db.zig");
 const users_mod = @import("../../db/users.zig");
 const template_engine = @import("../../core/template.zig");
 const global_css: []const u8 = @embedFile("../style.css");
+const security = @import("../security.zig");
 const utils = @import("../utils.zig");
 
 /// Serves the User Management page at GET /admin/users
@@ -12,6 +13,7 @@ pub fn serveUserManagementPage(
     database: *db_mod.Database,
     current_username: []const u8,
     notice_message: []const u8,
+    csrf_token: []const u8,
 ) !void {
     const users = try users_mod.getAllUsers(database, allocator);
     defer {
@@ -61,6 +63,7 @@ pub fn serveUserManagementPage(
         if (!is_current_user) {
             const toggle_html = try std.fmt.allocPrint(allocator,
                 \\      <form method="POST" action="/admin/users/toggle-role" style="display:inline;">
+                \\        <input type="hidden" name="_csrf" value="{s}">
                 \\        <input type="hidden" name="user_id" value="{d}">
                 \\        <button type="submit" class="action-btn toggle-btn" title="Toggle Admin Role">
                 \\          {s}
@@ -68,6 +71,7 @@ pub fn serveUserManagementPage(
                 \\      </form>
                 \\
             , .{
+                csrf_token,
                 u.id,
                 if (u.is_admin) "Remove Admin" else "Make Admin",
             });
@@ -92,13 +96,14 @@ pub fn serveUserManagementPage(
         if (!is_current_user) {
             const delete_html = try std.fmt.allocPrint(allocator,
                 \\      <form method="POST" action="/admin/users/delete" style="display:inline;" onsubmit="return confirm('Are you sure you want to delete user {s}?');">
+                \\        <input type="hidden" name="_csrf" value="{s}">
                 \\        <input type="hidden" name="user_id" value="{d}">
                 \\        <button type="submit" class="action-btn delete-btn" title="Delete User">
                 \\          Delete
                 \\        </button>
                 \\      </form>
                 \\
-            , .{ safe_js_username, u.id });
+            , .{ safe_js_username, csrf_token, u.id });
             defer allocator.free(delete_html);
             try rows_buf.appendSlice(allocator, delete_html);
         }
@@ -115,6 +120,7 @@ pub fn serveUserManagementPage(
         .USER_ROWS = rows_buf.items,
         .NOTICE_DISPLAY = show_notice,
         .NOTICE_MESSAGE = safe_notice,
+        .CSRF_TOKEN = csrf_token,
     });
     defer allocator.free(html_content);
 
@@ -127,9 +133,26 @@ pub fn serveUserManagementPage(
 }
 
 /// Handles POST /admin/users/create
-pub fn handleCreateUserPost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, io: std.Io, body_buf: *[8192]u8) !void {
+pub fn handleCreateUserPost(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    io: std.Io,
+    expected_csrf: ?[security.CSRF_TOKEN_HEX_LEN]u8,
+    body_buf: *[8192]u8,
+) !void {
+    const csrf_hdr_owned = if (security.extractCsrfHeader(request)) |h| try allocator.dupe(u8, h) else null;
+    defer if (csrf_hdr_owned) |h| allocator.free(h);
+
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
+
+    if (expected_csrf) |csrf| {
+        if (!security.verifyFormOrHeaderCsrf(csrf_hdr_owned, body, csrf)) {
+            request.respond("403 Forbidden: Invalid CSRF token", .{ .status = .forbidden }) catch return;
+            return;
+        }
+    }
 
     const username_enc = utils.getFormValue(body, "username") orelse "";
     const password_enc = utils.getFormValue(body, "password") orelse "";
@@ -156,9 +179,26 @@ pub fn handleCreateUserPost(request: *std.http.Server.Request, allocator: std.me
 }
 
 /// Handles POST /admin/users/delete
-pub fn handleDeleteUserPost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, current_username: []const u8, body_buf: *[8192]u8) !void {
+pub fn handleDeleteUserPost(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    current_username: []const u8,
+    expected_csrf: ?[security.CSRF_TOKEN_HEX_LEN]u8,
+    body_buf: *[8192]u8,
+) !void {
+    const csrf_hdr_owned = if (security.extractCsrfHeader(request)) |h| try allocator.dupe(u8, h) else null;
+    defer if (csrf_hdr_owned) |h| allocator.free(h);
+
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
+
+    if (expected_csrf) |csrf| {
+        if (!security.verifyFormOrHeaderCsrf(csrf_hdr_owned, body, csrf)) {
+            request.respond("403 Forbidden: Invalid CSRF token", .{ .status = .forbidden }) catch return;
+            return;
+        }
+    }
 
     const user_id_str = utils.getFormValue(body, "user_id") orelse "";
     if (std.fmt.parseInt(i64, user_id_str, 10)) |id| {
@@ -182,9 +222,26 @@ pub fn handleDeleteUserPost(request: *std.http.Server.Request, allocator: std.me
 }
 
 /// Handles POST /admin/users/toggle-role
-pub fn handleToggleRolePost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, current_username: []const u8, body_buf: *[8192]u8) !void {
+pub fn handleToggleRolePost(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    current_username: []const u8,
+    expected_csrf: ?[security.CSRF_TOKEN_HEX_LEN]u8,
+    body_buf: *[8192]u8,
+) !void {
+    const csrf_hdr_owned = if (security.extractCsrfHeader(request)) |h| try allocator.dupe(u8, h) else null;
+    defer if (csrf_hdr_owned) |h| allocator.free(h);
+
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
+
+    if (expected_csrf) |csrf| {
+        if (!security.verifyFormOrHeaderCsrf(csrf_hdr_owned, body, csrf)) {
+            request.respond("403 Forbidden: Invalid CSRF token", .{ .status = .forbidden }) catch return;
+            return;
+        }
+    }
 
     const user_id_str = utils.getFormValue(body, "user_id") orelse "";
     if (std.fmt.parseInt(i64, user_id_str, 10)) |id| {
@@ -208,9 +265,26 @@ pub fn handleToggleRolePost(request: *std.http.Server.Request, allocator: std.me
 }
 
 /// Handles POST /admin/users/reset-password
-pub fn handleResetPasswordPost(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, io: std.Io, body_buf: *[8192]u8) !void {
+pub fn handleResetPasswordPost(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    io: std.Io,
+    expected_csrf: ?[security.CSRF_TOKEN_HEX_LEN]u8,
+    body_buf: *[8192]u8,
+) !void {
+    const csrf_hdr_owned = if (security.extractCsrfHeader(request)) |h| try allocator.dupe(u8, h) else null;
+    defer if (csrf_hdr_owned) |h| allocator.free(h);
+
     const body = try utils.readRequestBody(request, allocator, body_buf);
     defer allocator.free(body);
+
+    if (expected_csrf) |csrf| {
+        if (!security.verifyFormOrHeaderCsrf(csrf_hdr_owned, body, csrf)) {
+            request.respond("403 Forbidden: Invalid CSRF token", .{ .status = .forbidden }) catch return;
+            return;
+        }
+    }
 
     const user_id_str = utils.getFormValue(body, "user_id") orelse "";
     const new_pwd_enc = utils.getFormValue(body, "new_password") orelse "";

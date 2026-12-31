@@ -17,6 +17,7 @@ pub fn generateLibraryContentHtml(
     library_id: i64,
     username: []const u8,
     is_admin: bool,
+    csrf_token: []const u8,
 ) !?[]u8 {
     _ = io;
     const lib_opt = try library_mod.getLibraryById(database, allocator, library_id);
@@ -172,6 +173,7 @@ pub fn generateLibraryContentHtml(
         .RESCAN_BTN = rescan_btn_html,
         .RENAME_BTN = rename_btn_html,
         .DELETE_BTN = delete_btn_html,
+        .CSRF_TOKEN = csrf_token,
         .APP_VERSION = build_options.version,
     });
 }

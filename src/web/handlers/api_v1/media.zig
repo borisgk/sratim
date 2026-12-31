@@ -5,6 +5,7 @@ const logging_mod = @import("../../../db/logging.zig");
 const common = @import("../player/common.zig");
 const streamer = @import("../../../media/streamer.zig");
 const config_mod = @import("../../../config.zig");
+const security = @import("../../security.zig");
 const utils = @import("../../utils.zig");
 
 fn safeRuntimeMinutes(duration_sec: f64) u32 {
@@ -43,6 +44,7 @@ pub fn handleGetMovie(
     allocator: std.mem.Allocator,
     database: *db_mod.Database,
     config: *const config_mod.Config,
+    playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
     io: std.Io,
     session_info: session_mod.SessionInfo,
 ) !void {
@@ -129,15 +131,21 @@ pub fn handleGetMovie(
     const display_title = if (title_opt) |t| t else clean_name;
     const resume_pos = logging_mod.getPlaybackProgress(database, session_info.username, movie_id) catch 0.0;
 
+    const now_unix = std.Io.Timestamp.now(io, .real).toSeconds();
+    const play_token = try security.signPlaybackToken(allocator, playback_secret, .movie, id, now_unix);
+    defer allocator.free(play_token);
+
     var json = std.ArrayList(u8).empty;
     defer json.deinit(allocator);
-    try json.ensureTotalCapacity(allocator, 512 + overview.len + audio_tracks_json.items.len);
+    try json.ensureTotalCapacity(allocator, 640 + overview.len + audio_tracks_json.items.len);
 
     var num_buf: [128]u8 = undefined;
+    try json.appendSlice(allocator, "{\"success\":true,\"play_token\":\"");
+    try utils.escapeJsonString(&json, allocator, play_token);
     try json.appendSlice(allocator, try std.fmt.bufPrint(
         &num_buf,
-        "{{\"success\":true,\"movie\":{{\"id\":{d},\"library_id\":{d},\"title\":\"",
-        .{ id, library_id },
+        "\",\"play_token_expires_in\":{d},\"movie\":{{\"id\":{d},\"library_id\":{d},\"title\":\"",
+        .{ security.PLAY_TOKEN_TTL_SECS, id, library_id },
     ));
     try utils.escapeJsonString(&json, allocator, display_title);
     try json.appendSlice(allocator, "\",\"overview\":\"");
@@ -351,6 +359,7 @@ pub fn handleGetEpisode(
     allocator: std.mem.Allocator,
     database: *db_mod.Database,
     config: *const config_mod.Config,
+    playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
     io: std.Io,
     session_info: session_mod.SessionInfo,
 ) !void {
@@ -433,15 +442,21 @@ pub fn handleGetEpisode(
     const still_path = utils.resolveArtworkPath(&ep_still_buf, ep.still_path, ep.has_thumb, 'e', ep.id) orelse "";
     const ep_resume_pos = logging_mod.getEpisodePlaybackProgress(database, session_info.username, ep.id) catch 0.0;
 
+    const now_unix = std.Io.Timestamp.now(io, .real).toSeconds();
+    const play_token = try security.signPlaybackToken(allocator, playback_secret, .episode, ep.id, now_unix);
+    defer allocator.free(play_token);
+
     var json = std.ArrayList(u8).empty;
     defer json.deinit(allocator);
-    try json.ensureTotalCapacity(allocator, 512 + display_overview.len + ep_audio_tracks_json.items.len);
+    try json.ensureTotalCapacity(allocator, 640 + display_overview.len + ep_audio_tracks_json.items.len);
 
     var num_buf: [128]u8 = undefined;
+    try json.appendSlice(allocator, "{\"success\":true,\"play_token\":\"");
+    try utils.escapeJsonString(&json, allocator, play_token);
     try json.appendSlice(allocator, try std.fmt.bufPrint(
         &num_buf,
-        "{{\"success\":true,\"episode\":{{\"id\":{d},\"show_id\":{d},\"library_id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
-        .{ ep.id, ep.show_id, sh.library_id, ep.season, ep.episode },
+        "\",\"play_token_expires_in\":{d},\"episode\":{{\"id\":{d},\"show_id\":{d},\"library_id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
+        .{ security.PLAY_TOKEN_TTL_SECS, ep.id, ep.show_id, sh.library_id, ep.season, ep.episode },
     ));
     try utils.escapeJsonString(&json, allocator, display_title);
     try json.appendSlice(allocator, "\",\"overview\":\"");
@@ -457,6 +472,74 @@ pub fn handleGetEpisode(
     try json.appendSlice(allocator, "}}");
 
     try request.respond(json.items, .{
+        .status = .ok,
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = "application/json" },
+        },
+    });
+}
+
+/// Handles GET /api/v1/playback-token?id=<movie_id> or ?episode_id=<episode_id> (WEB-01).
+pub fn handleGetPlaybackToken(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
+    io: std.Io,
+) !void {
+    if (request.head.method != .GET) {
+        try request.respond("{\"success\":false,\"error\":\"Method not allowed\"}", .{ .status = .method_not_allowed });
+        return;
+    }
+
+    const cat = database.catalog orelse {
+        try request.respond("{\"success\":false,\"error\":\"Catalog not configured\"}", .{ .status = .internal_server_error });
+        return;
+    };
+
+    const movie_id = utils.parseQueryInt(i64, request.head.target, "id");
+    const episode_id = utils.parseQueryInt(i64, request.head.target, "episode_id");
+    const now_unix = std.Io.Timestamp.now(io, .real).toSeconds();
+
+    var scope: security.MediaScope = .movie;
+    var media_id: i64 = 0;
+
+    if (movie_id) |mid| {
+        const mov_opt = try cat.getMovieById(allocator, mid);
+        if (mov_opt == null or !mov_opt.?.is_present) {
+            try request.respond("{\"success\":false,\"error\":\"Movie not found\"}", .{ .status = .not_found });
+            return;
+        }
+        var mut = mov_opt.?;
+        mut.deinit(allocator);
+        scope = .movie;
+        media_id = mid;
+    } else if (episode_id) |eid| {
+        const ep_opt = try cat.getEpisodeById(allocator, eid);
+        if (ep_opt == null or !ep_opt.?.is_present) {
+            try request.respond("{\"success\":false,\"error\":\"Episode not found\"}", .{ .status = .not_found });
+            return;
+        }
+        var mut = ep_opt.?;
+        mut.deinit(allocator);
+        scope = .episode;
+        media_id = eid;
+    } else {
+        try request.respond("{\"success\":false,\"error\":\"Missing id or episode_id\"}", .{ .status = .bad_request });
+        return;
+    }
+
+    const play_token = try security.signPlaybackToken(allocator, playback_secret, scope, media_id, now_unix);
+    defer allocator.free(play_token);
+
+    const resp_json = try std.fmt.allocPrint(
+        allocator,
+        "{{\"success\":true,\"play_token\":\"{s}\",\"play_token_expires_in\":{d}}}",
+        .{ play_token, security.PLAY_TOKEN_TTL_SECS },
+    );
+    defer allocator.free(resp_json);
+
+    try request.respond(resp_json, .{
         .status = .ok,
         .extra_headers = &.{
             .{ .name = "content-type", .value = "application/json" },

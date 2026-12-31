@@ -69,6 +69,7 @@ pub fn renderShowPage(
     lib_opt: ?db_mod.schema.Library,
     cat: anytype,
     is_admin: bool,
+    csrf_token: []const u8,
 ) ![]u8 {
     var cast_count: usize = 0;
     for (credits) |c| {
@@ -430,6 +431,7 @@ pub fn renderShowPage(
         .CAST_HTML = cast_buf.items,
         .SHOW_BACKDROP_HTML = backdrop_html.items,
         .ADMIN_ACTIONS_HTML = admin_actions_html.items,
+        .CSRF_TOKEN = csrf_token,
         .APP_VERSION = build_options.version,
     });
 }

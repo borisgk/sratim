@@ -15,6 +15,7 @@ pub fn generateHtml(
     database: *db_mod.Database,
     username: []const u8,
     is_admin: bool,
+    csrf_token: []const u8,
 ) ![]u8 {
     const libraries = try library_mod.getLibraries(database, allocator);
     defer {
@@ -286,6 +287,7 @@ pub fn generateHtml(
         .RECENTLY_WATCHED_SECTION = recently_watched_section_buf.items,
         .RECENTLY_ADDED_SECTION = recently_added_section_buf.items,
         .ADMIN_LINK = admin_link_html,
+        .CSRF_TOKEN = csrf_token,
         .APP_VERSION = build_options.version,
     });
 }

@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="__CSRF_TOKEN__">
     <title>Admin Dashboard - Sratim</title>
     <style>__INLINE_CSS__</style>
 </head>
@@ -329,7 +330,7 @@
                 try {
                     const res = await fetch('/api/library/rename', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify({ library_id: libId, name: newName })
                     });
 
@@ -406,7 +407,7 @@
                 try {
                     const res = await fetch('/api/library/delete', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '' },
                         body: JSON.stringify({ library_id: libId })
                     });
 

@@ -33,6 +33,7 @@ pub fn handleShow(
     database: *db_mod.Database,
     username: []const u8,
     is_admin: bool,
+    csrf_token: []const u8,
     show_id: i64,
 ) !void {
     _ = username;
@@ -130,6 +131,7 @@ pub fn handleShow(
         lib_opt,
         cat,
         is_admin,
+        csrf_token,
     );
     defer allocator.free(html);
 

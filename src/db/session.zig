@@ -1,5 +1,6 @@
 const std = @import("std");
 const db_mod = @import("db.zig");
+const security = @import("../web/security.zig");
 
 const TOKEN_BYTES = 32;
 const TOKEN_HEX_LEN = TOKEN_BYTES * 2;
@@ -9,6 +10,7 @@ const SESSION_DURATION_SECS = 24 * 60 * 60; // 24 hours
 pub const SessionInfo = struct {
     username: []const u8,
     is_admin: bool,
+    csrf_token: [security.CSRF_TOKEN_HEX_LEN]u8 = @splat('0'),
 };
 
 /// Converts a byte slice to a hex string.
@@ -50,6 +52,7 @@ pub fn getSession(database: *db_mod.Database, allocator: std.mem.Allocator, toke
             return SessionInfo{
                 .username = try allocator.dupe(u8, sess.username),
                 .is_admin = sess.is_admin,
+                .csrf_token = security.deriveCsrfToken(token),
             };
         }
     }

@@ -1,6 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const server = @import("web/server.zig");
+const security = @import("web/security.zig");
 const config_mod = @import("config.zig");
 const db_mod = @import("db/db.zig");
 const users_mod = @import("db/users.zig");
@@ -222,17 +223,24 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const max_concurrent_connections: usize = 256;
     var active_connections = std.atomic.Value(usize).init(0);
 
+    var login_rate_limiter = security.LoginRateLimiter.init(gpa);
+    defer login_rate_limiter.deinit();
+
+    const playback_secret = security.loadOrCreatePlaybackSecret(io, app_dir, config.playback_secret);
+
     const ConnectionCtx = struct {
         stream: std.Io.net.Stream,
         io: std.Io,
         config: *const config_mod.Config,
         database: *db_mod.Database,
+        rate_limiter: *security.LoginRateLimiter,
+        playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
         active_connections: *std.atomic.Value(usize),
     };
     const connection_worker = struct {
         fn run(ctx: ConnectionCtx) void {
             defer _ = ctx.active_connections.fetchSub(1, .acq_rel);
-            server.handleConnection(ctx.stream, ctx.io, ctx.config, ctx.database);
+            server.handleConnection(ctx.stream, ctx.io, ctx.config, ctx.database, ctx.rate_limiter, ctx.playback_secret);
         }
     }.run;
 
@@ -258,6 +266,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
             .io = io,
             .config = &config,
             .database = &database,
+            .rate_limiter = &login_rate_limiter,
+            .playback_secret = &playback_secret,
             .active_connections = &active_connections,
         }}) catch |err| {
             _ = active_connections.fetchSub(1, .acq_rel);
@@ -356,6 +366,7 @@ test {
     _ = @import("storage/sort.zig");
     _ = @import("web/utils.zig");
     _ = @import("web/utils_test.zig");
+    _ = @import("web/security.zig");
     _ = @import("web/handlers/analytics_admin.zig");
     _ = @import("web/handlers/analytics_admin_test.zig");
     _ = @import("web/handlers/show.zig");

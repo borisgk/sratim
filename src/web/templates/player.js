@@ -35,6 +35,9 @@
         const MEDIA_TITLE = '__MEDIA_TITLE__';
         const SERVER_LAN_IP = '__SERVER_LAN_IP__';
         const RETURN_URL = '__RETURN_URL__';
+        const CSRF_TOKEN = '__CSRF_TOKEN__';
+        const PLAY_TOKEN = '__PLAY_TOKEN__';
+        const PLAY_TOKEN_PARAM = PLAY_TOKEN ? `&token=${encodeURIComponent(PLAY_TOKEN)}` : '';
 
         const svgPlay = '<svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M8 5v14l11-7z"/></svg>';
         const svgPause = '<svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
@@ -102,16 +105,15 @@
                     });
 
                     const keepalive = (eventType === 'stop');
-                    if (keepalive && navigator.sendBeacon) {
-                        navigator.sendBeacon('/api/watch/event', body);
-                    } else {
-                        await fetch('/api/watch/event', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: body,
-                            keepalive: keepalive
-                        });
-                    }
+                    await fetch('/api/watch/event', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-CSRF-Token': CSRF_TOKEN,
+                        },
+                        body: body,
+                        keepalive: keepalive
+                    });
                 } catch (e) {
                     console.error('Error logging watch event:', e);
                 }
@@ -128,6 +130,7 @@
             audioMenu,
             subtitleTracks: SUBTITLE_TRACKS,
             mediaQuery: MEDIA_QUERY,
+            playToken: PLAY_TOKEN,
             getAbsoluteTime,
             getCurrentTrackId: () => currentSubtitleIdx,
             setCurrentTrackId: (id) => { currentSubtitleIdx = id; },
@@ -229,7 +232,7 @@
                 let onUpdateEnd = null;
                 try {
                     const audioParam = currentAudioIdx >= 0 ? `&audio=${currentAudioIdx}` : '';
-                    const response = await fetch(`/stream?${MEDIA_QUERY}&start=${startTime}${audioParam}`, { signal });
+                    const response = await fetch(`/stream?${MEDIA_QUERY}&start=${startTime}${audioParam}${PLAY_TOKEN_PARAM}`, { signal });
                     if (!response.ok) {
                         if (response.status === 502 || response.status === 503 || response.status === 504) {
                             console.warn(`Gateway error ${response.status} from proxy. Scheduling auto-reconnect.`);
@@ -647,7 +650,7 @@
                         }
                     }
                 }
-                let url = host + '/stream?' + MEDIA_QUERY + '&start=' + Math.floor(castPosition);
+                let url = host + '/stream?' + MEDIA_QUERY + '&start=' + Math.floor(castPosition) + PLAY_TOKEN_PARAM;
                 if (currentAudioIdx >= 0) {
                     url += '&audio=' + currentAudioIdx;
                 }

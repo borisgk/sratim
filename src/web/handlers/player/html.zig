@@ -2,9 +2,11 @@ const std = @import("std");
 const db_mod = @import("../../../db/db.zig");
 const metadata_mod = @import("../../../db/metadata.zig");
 const logging_mod = @import("../../../db/logging.zig");
+const session_mod = @import("../../../db/session.zig");
 const streamer = @import("../../../media/streamer.zig");
 const config_mod = @import("../../../config.zig");
 const template_engine = @import("../../../core/template.zig");
+const security = @import("../../security.zig");
 const utils = @import("../../utils.zig");
 const common = @import("common.zig");
 
@@ -20,10 +22,12 @@ pub fn handlePlayer(
     request: *std.http.Server.Request,
     allocator: std.mem.Allocator,
     database: *db_mod.Database,
-    username: []const u8,
+    session_info: session_mod.SessionInfo,
     config: *const config_mod.Config,
+    playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
     io: std.Io,
 ) !void {
+    const username = session_info.username;
     const target = request.head.target;
     const movie_id = utils.parseQueryInt(i64, target, "id");
     const episode_id = utils.parseQueryInt(i64, target, "episode_id");
@@ -150,6 +154,15 @@ pub fn handlePlayer(
     const streamer_mode = if (config.media_engine.streamer == .native) "native-fmp4" else "ffmpeg";
     const audio_mode = if (config.media_engine.audio_transcoder == .native) "native-aac" else "ffmpeg";
 
+    const now_unix = std.Io.Timestamp.now(io, .real).toSeconds();
+    const play_token = if (movie_id) |mid|
+        try security.signPlaybackToken(allocator, playback_secret, .movie, mid, now_unix)
+    else if (episode_id) |eid|
+        try security.signPlaybackToken(allocator, playback_secret, .episode, eid, now_unix)
+    else
+        try allocator.dupe(u8, "");
+    defer allocator.free(play_token);
+
     const html_content = try generatePlayerHtml(
         allocator,
         media_query,
@@ -163,6 +176,8 @@ pub fn handlePlayer(
         streamer_mode,
         audio_mode,
         return_url,
+        session_info.csrf_token[0..],
+        play_token,
     );
 
     try request.respond(html_content, .{
@@ -186,6 +201,8 @@ fn generatePlayerHtml(
     streamer_mode: []const u8,
     audio_transcoder_mode: []const u8,
     return_url: []const u8,
+    csrf_token: []const u8,
+    play_token: []const u8,
 ) ![]u8 {
     const safe_dur_sec: u32 = if (std.math.isFinite(duration) and duration > 0.0)
         @intFromFloat(@min(duration, @as(f64, @floatFromInt(std.math.maxInt(u32)))))
@@ -225,6 +242,8 @@ fn generatePlayerHtml(
         .MEDIA_TITLE = title_escaped.items,
         .SERVER_LAN_IP = server_lan_ip,
         .RETURN_URL = return_url_escaped.items,
+        .CSRF_TOKEN = csrf_token,
+        .PLAY_TOKEN = play_token,
     });
     defer allocator.free(rendered_js);
 
@@ -243,5 +262,6 @@ fn generatePlayerHtml(
         .TIME_STR = time_str,
         .MEDIA_TITLE = title_html.items,
         .RETURN_URL = return_url_html,
+        .CSRF_TOKEN = csrf_token,
     });
 }

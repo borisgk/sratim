@@ -3393,6 +3393,30 @@ body.hub-layout {
     color: #fca5a5;
 }
 
+.logout-form {
+    margin: 0;
+    padding: 0;
+    display: inline-flex;
+}
+
+.hub-sidebar-bottom .logout-form {
+    display: flex;
+    width: 100%;
+}
+
+button.logout-link {
+    width: 100%;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+    background: transparent;
+}
+
+button.lib-nav-pill.logout-link {
+    width: auto;
+    background: rgba(255, 255, 255, 0.05);
+}
+
 .lib-section-header {
     align-items: center;
     flex-wrap: wrap;

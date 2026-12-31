@@ -3,15 +3,32 @@ const db_mod = @import("../../db/db.zig");
 const library_mod = @import("../../db/library.zig");
 const scanner_mod = @import("../../db/scanner.zig");
 const browse_handler = @import("browse.zig");
+const security = @import("../security.zig");
 const utils = @import("../utils.zig");
 
 /// Handles POST /libraries/add — validates library config and inserts to DB.
-pub fn handleLibraryAdd(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, body_buf: *[8192]u8) !void {
+pub fn handleLibraryAdd(
+    request: *std.http.Server.Request,
+    allocator: std.mem.Allocator,
+    database: *db_mod.Database,
+    expected_csrf: ?[security.CSRF_TOKEN_HEX_LEN]u8,
+    body_buf: *[8192]u8,
+) !void {
+    const csrf_hdr_owned = if (security.extractCsrfHeader(request)) |h| try allocator.dupe(u8, h) else null;
+    defer if (csrf_hdr_owned) |h| allocator.free(h);
+
     const body_data = utils.readRequestBody(request, allocator, body_buf) catch {
         request.respond("Error reading request body", .{ .status = .bad_request }) catch return;
         return;
     };
     defer allocator.free(body_data);
+
+    if (expected_csrf) |csrf| {
+        if (!security.verifyFormOrHeaderCsrf(csrf_hdr_owned, body_data, csrf)) {
+            request.respond("403 Forbidden: Invalid CSRF token", .{ .status = .forbidden }) catch return;
+            return;
+        }
+    }
 
     const name_raw = utils.getFormValue(body_data, "name");
     const path_raw = utils.getFormValue(body_data, "path");

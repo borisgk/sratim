@@ -271,6 +271,7 @@ pub fn serveAnalyticsPage(
     request: *std.http.Server.Request,
     allocator: std.mem.Allocator,
     database: *db_mod.Database,
+    csrf_token: []const u8,
 ) !void {
     const cat = database.catalog orelse return error.CatalogNotConfigured;
     const logs = database.logs orelse return error.LogsNotConfigured;
@@ -302,6 +303,7 @@ pub fn serveAnalyticsPage(
         .TOTAL_PLAYS = plays_str,
         .ACTIVE_VIEWERS = viewers_str,
         .PEAK_HOUR = peak_str,
+        .CSRF_TOKEN = csrf_token,
     });
     defer allocator.free(html);
 

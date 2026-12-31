@@ -20,6 +20,7 @@ pub fn generatePersonHtml(
     person_id: i64,
     username: []const u8,
     is_admin: bool,
+    csrf_token: []const u8,
 ) ![]u8 {
     const person_opt = try metadata_mod.getPersonById(database, allocator, person_id);
     if (person_opt == null) return error.PersonNotFound;
@@ -206,6 +207,7 @@ pub fn generatePersonHtml(
         .PERSON_STARRING_SECTION = library_section_html,
         .PERSON_SHOWS_SECTION = "",
         .PERSON_FILMOGRAPHY_SECTION = filmography_section_html,
+        .CSRF_TOKEN = csrf_token,
     });
 }
 

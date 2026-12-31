@@ -7,7 +7,7 @@ const template_engine = @import("../../core/template.zig");
 const global_css: []const u8 = @embedFile("../style.css");
 
 /// Serves the Admin Dashboard page displaying catalog, storage, user, and unmatched metrics.
-pub fn serveAdminPage(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database) !void {
+pub fn serveAdminPage(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, csrf_token: []const u8) !void {
     const stats = try admin_db.getAdminStats(database, allocator);
 
     var movies_buf: [32]u8 = undefined;
@@ -104,6 +104,7 @@ pub fn serveAdminPage(request: *std.http.Server.Request, allocator: std.mem.Allo
         .TOTAL_UNMATCHED = unmatched_str,
         .TOTAL_STORAGE = storage_str,
         .LIBRARY_ROWS = rows_buf.items,
+        .CSRF_TOKEN = csrf_token,
     });
 
     request.respond(html_content, .{
