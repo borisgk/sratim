@@ -18,6 +18,10 @@ env:
 permissions:
   contents: write
 
+concurrency:
+  group: build-release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     name: Run Unit Tests
