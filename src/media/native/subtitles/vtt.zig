@@ -92,6 +92,98 @@ fn isAllAsciiDigits(s: []const u8) bool {
     return true;
 }
 
+const StyleTag = enum { i, b, u, s };
+
+fn openStyleTag(tag: StyleTag) []const u8 {
+    return switch (tag) {
+        .i => "<i>",
+        .b => "<b>",
+        .u => "<u>",
+        .s => "<s>",
+    };
+}
+
+fn closeStyleTag(tag: StyleTag) []const u8 {
+    return switch (tag) {
+        .i => "</i>",
+        .b => "</b>",
+        .u => "</u>",
+        .s => "</s>",
+    };
+}
+
+const StyleStack = struct {
+    items: [4]StyleTag = undefined,
+    len: usize = 0,
+
+    fn indexOf(self: *const StyleStack, tag: StyleTag) ?usize {
+        for (self.items[0..self.len], 0..) |t, idx| {
+            if (t == tag) return idx;
+        }
+        return null;
+    }
+
+    fn set(self: *StyleStack, out: *std.ArrayList(u8), allocator: std.mem.Allocator, tag: StyleTag, enabled: bool) !void {
+        if (enabled) {
+            if (self.indexOf(tag) != null) return;
+            self.items[self.len] = tag;
+            self.len += 1;
+            try out.appendSlice(allocator, openStyleTag(tag));
+        } else {
+            const pos = self.indexOf(tag) orelse return;
+            var k: usize = self.len;
+            while (k > pos) {
+                k -= 1;
+                try out.appendSlice(allocator, closeStyleTag(self.items[k]));
+            }
+            const reopen_count = self.len - (pos + 1);
+            var j: usize = 0;
+            while (j < reopen_count) : (j += 1) {
+                const t = self.items[pos + 1 + j];
+                self.items[pos + j] = t;
+                try out.appendSlice(allocator, openStyleTag(t));
+            }
+            self.len -= 1;
+        }
+    }
+
+    fn closeAll(self: *StyleStack, out: *std.ArrayList(u8), allocator: std.mem.Allocator) !void {
+        while (self.len > 0) {
+            self.len -= 1;
+            try out.appendSlice(allocator, closeStyleTag(self.items[self.len]));
+        }
+    }
+};
+
+fn applyAssOverrideBlock(
+    out: *std.ArrayList(u8),
+    allocator: std.mem.Allocator,
+    style_stack: *StyleStack,
+    block: []const u8,
+) !void {
+    var iter = std.mem.splitScalar(u8, block, '\\');
+    while (iter.next()) |raw_tok| {
+        const tok = std.mem.trim(u8, raw_tok, " \t\r\n");
+        if (tok.len == 0) continue;
+
+        if (tok[0] == 'r') {
+            try style_stack.closeAll(out, allocator);
+        } else if (tok.len == 2 and (tok[1] == '0' or tok[1] == '1')) {
+            const enabled = tok[1] == '1';
+            switch (tok[0]) {
+                'i' => try style_stack.set(out, allocator, .i, enabled),
+                'u' => try style_stack.set(out, allocator, .u, enabled),
+                's' => try style_stack.set(out, allocator, .s, enabled),
+                'b' => try style_stack.set(out, allocator, .b, enabled),
+                else => {},
+            }
+        } else if (tok.len >= 2 and tok[0] == 'b' and isAllAsciiDigits(tok[1..])) {
+            const weight = std.fmt.parseInt(u32, tok[1..], 10) catch continue;
+            try style_stack.set(out, allocator, .b, weight == 1 or weight >= 600);
+        }
+    }
+}
+
 pub fn cleanAssText(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ass_raw: []const u8) !void {
     var text = std.mem.trim(u8, ass_raw, " \t\r\n\x00");
     if (text.len == 0) return;
@@ -158,11 +250,15 @@ pub fn cleanAssText(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ass_r
     var raw_cleaned = std.ArrayList(u8).empty;
     defer raw_cleaned.deinit(allocator);
 
+    var style_stack: StyleStack = .{};
+
     var i: usize = 0;
     while (i < text.len) {
         if (text[i] == '{') {
-            while (i < text.len and text[i] != '}') : (i += 1) {}
-            if (i < text.len) i += 1;
+            var end_idx = i + 1;
+            while (end_idx < text.len and text[end_idx] != '}') : (end_idx += 1) {}
+            try applyAssOverrideBlock(&raw_cleaned, allocator, &style_stack, text[i + 1 .. end_idx]);
+            i = if (end_idx < text.len) end_idx + 1 else text.len;
         } else if (i + 1 < text.len and text[i] == '\\' and (text[i + 1] == 'N' or text[i + 1] == 'n')) {
             try raw_cleaned.append(allocator, '\n');
             i += 2;
@@ -174,5 +270,6 @@ pub fn cleanAssText(out: *std.ArrayList(u8), allocator: std.mem.Allocator, ass_r
             i += 1;
         }
     }
+    try style_stack.closeAll(&raw_cleaned, allocator);
     try sanitizeVttCueText(out, allocator, raw_cleaned.items);
 }

@@ -119,180 +119,19 @@
         };
 
         // =========================================================================
-        // 2. Subtitle Manager
+        // 2. Subtitle Manager (defined in subtitles.js)
         // =========================================================================
-        const SubtitleManager = {
-            activeCues: [],
-            abortController: null,
-
-            parseVttTime(timeStr) {
-                if (!timeStr) return 0;
-                const clean = timeStr.trim().split(/\s+/)[0];
-                const parts = clean.split(':');
-                let hours = 0, mins = 0, secs = 0;
-                if (parts.length === 3) {
-                    hours = parseFloat(parts[0]);
-                    mins = parseFloat(parts[1]);
-                    secs = parseFloat(parts[2]);
-                } else if (parts.length === 2) {
-                    mins = parseFloat(parts[0]);
-                    secs = parseFloat(parts[1]);
-                }
-                return (hours * 3600) + (mins * 60) + (secs || 0);
-            },
-
-            updateOverlay() {
-                if (!subtitleOverlay) return;
-                if (currentSubtitleIdx === -1 || !this.activeCues || this.activeCues.length === 0) {
-                    subtitleOverlay.classList.add('hidden');
-                    subtitleOverlay.innerText = '';
-                    return;
-                }
-
-                const absTime = getAbsoluteTime();
-                const active = this.activeCues.filter(c => absTime >= c.start && absTime <= c.end);
-
-                if (active.length > 0) {
-                    subtitleOverlay.innerText = active.map(c => c.text).join('\n');
-                    subtitleOverlay.classList.remove('hidden');
-                } else {
-                    subtitleOverlay.classList.add('hidden');
-                    subtitleOverlay.innerText = '';
-                }
-            },
-
-            _fetchGen: 0,
-
-            setTrack(trackId) {
-                if (currentSubtitleIdx === trackId && this.activeCues && this.activeCues.length > 0) {
-                    this.updateOverlay();
-                    return;
-                }
-
-                currentSubtitleIdx = trackId;
-                const fetchId = ++this._fetchGen;
-
-                document.querySelectorAll('.sub-track-btn[data-track-id]').forEach(b => {
-                    b.classList.toggle('active', String(b.dataset.trackId) === String(trackId));
-                });
-
-                if (trackId === -1) {
-                    this.activeCues = [];
-                    this.updateOverlay();
-                    btnSubtitles.classList.remove('active');
-                    if (this.abortController) this.abortController.abort();
-                    return;
-                }
-
-                btnSubtitles.classList.add('active');
-                this.activeCues = [];
-
-                if (this.abortController) this.abortController.abort();
-                this.abortController = new AbortController();
-
-                const parseBlocks = (blocks) => {
-                    for (const block of blocks) {
-                        const lines = block.trim().split(/\r?\n/);
-                        for (let i = 0; i < lines.length; i++) {
-                            if (lines[i].includes('-->')) {
-                                const times = lines[i].split('-->');
-                                const start = this.parseVttTime(times[0]);
-                                const end = this.parseVttTime(times[1]);
-                                const text = lines.slice(i + 1).join('\n').trim();
-                                if (text) {
-                                    this.activeCues.push({ start, end, text });
-                                }
-                                break;
-                            }
-                        }
-                    }
-                };
-
-                const subUrl = `/subtitles?${MEDIA_QUERY}&track=${trackId}`;
-                fetch(subUrl, { signal: this.abortController.signal })
-                    .then(async r => {
-                        if (!r.ok || !r.body || this._fetchGen !== fetchId) return;
-                        const reader = r.body.getReader();
-                        const decoder = new TextDecoder("utf-8");
-                        let buffer = "";
-                        while (true) {
-                            const { done, value } = await reader.read();
-                            if (this._fetchGen !== fetchId) return;
-                            if (value) {
-                                buffer += decoder.decode(value, { stream: true });
-                                const blocks = buffer.split(/\r?\n\r?\n/);
-                                buffer = blocks.pop();
-                                parseBlocks(blocks);
-                                this.updateOverlay();
-                            }
-                            if (done) {
-                                buffer += decoder.decode();
-                                if (buffer.trim()) {
-                                    parseBlocks(buffer.split(/\r?\n\r?\n/));
-                                    this.updateOverlay();
-                                }
-                                break;
-                            }
-                        }
-                    })
-                    .catch(e => {
-                        if (e.name !== 'AbortError') console.error("Subtitle fetch error:", e);
-                    });
-            },
-
-            initUI() {
-                btnSubtitles.style.display = 'flex';
-
-                if (SUBTITLE_TRACKS && SUBTITLE_TRACKS.length > 0) {
-                    const offBtn = document.createElement('button');
-                    offBtn.className = 'sub-track-btn active';
-                    offBtn.dataset.trackId = '-1';
-                    offBtn.innerText = 'Off';
-                    offBtn.onclick = () => {
-                        this.setTrack(-1);
-                        subtitlesMenu.classList.add('hidden');
-                    };
-                    subtitlesMenu.appendChild(offBtn);
-
-                    SUBTITLE_TRACKS.forEach((track) => {
-                        const btn = document.createElement('button');
-                        btn.className = 'sub-track-btn';
-                        btn.dataset.trackId = String(track.id);
-
-                        let btnText = track.label || `Subtitle ${track.id}`;
-                        if (track.language && track.language !== 'und' && track.label !== track.language) {
-                            btnText = `[${track.language.toUpperCase()}] ${btnText}`;
-                        }
-                        btn.innerText = btnText;
-
-                        btn.onclick = () => {
-                            this.setTrack(track.id);
-                            subtitlesMenu.classList.add('hidden');
-                        };
-                        subtitlesMenu.appendChild(btn);
-                    });
-                } else {
-                    const noSubBtn = document.createElement('button');
-                    noSubBtn.className = 'sub-track-btn';
-                    noSubBtn.style.opacity = '0.5';
-                    noSubBtn.style.cursor = 'default';
-                    noSubBtn.innerText = 'No subtitles found';
-                    subtitlesMenu.appendChild(noSubBtn);
-                }
-
-                btnSubtitles.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    if (typeof audioMenu !== 'undefined') audioMenu.classList.add('hidden');
-                    subtitlesMenu.classList.toggle('hidden');
-                });
-
-                document.addEventListener('click', (e) => {
-                    if (!subtitlesMenu.contains(e.target) && e.target !== btnSubtitles) {
-                        subtitlesMenu.classList.add('hidden');
-                    }
-                });
-            }
-        };
+        const SubtitleManager = createSubtitleManager({
+            subtitleOverlay,
+            subtitlesMenu,
+            btnSubtitles,
+            audioMenu,
+            subtitleTracks: SUBTITLE_TRACKS,
+            mediaQuery: MEDIA_QUERY,
+            getAbsoluteTime,
+            getCurrentTrackId: () => currentSubtitleIdx,
+            setCurrentTrackId: (id) => { currentSubtitleIdx = id; },
+        });
 
         // =========================================================================
         // 3. Audio Track Manager

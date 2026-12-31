@@ -160,6 +160,32 @@
             text-shadow: 0 1px 2px rgba(0,0,0,0.9);
         }
 
+        .subtitle-overlay i, .subtitle-overlay em { font-style: italic; }
+        .subtitle-overlay b, .subtitle-overlay strong { font-weight: 700; }
+        .subtitle-overlay u { text-decoration: underline; text-underline-offset: 2px; }
+        .subtitle-overlay s { text-decoration: line-through; }
+        .subtitle-overlay ruby { ruby-position: over; }
+        .subtitle-overlay rt { font-size: 0.6em; }
+
+        .subtitle-overlay .vtt-white { color: #ffffff; }
+        .subtitle-overlay .vtt-yellow { color: #ffff00; }
+        .subtitle-overlay .vtt-cyan { color: #00ffff; }
+        .subtitle-overlay .vtt-lime { color: #00ff00; }
+        .subtitle-overlay .vtt-green { color: #00ff00; }
+        .subtitle-overlay .vtt-red { color: #ff4d4d; }
+        .subtitle-overlay .vtt-magenta { color: #ff00ff; }
+        .subtitle-overlay .vtt-blue { color: #66b3ff; }
+        .subtitle-overlay .vtt-black { color: #000000; }
+
+        .subtitle-overlay .vtt-bg_black { background: rgba(0, 0, 0, 0.85); }
+        .subtitle-overlay .vtt-bg_white { background: rgba(255, 255, 255, 0.85); }
+        .subtitle-overlay .vtt-bg_yellow { background: rgba(255, 255, 0, 0.85); }
+        .subtitle-overlay .vtt-bg_cyan { background: rgba(0, 255, 255, 0.85); }
+        .subtitle-overlay .vtt-bg_lime { background: rgba(0, 255, 0, 0.85); }
+        .subtitle-overlay .vtt-bg_red { background: rgba(255, 0, 0, 0.85); }
+        .subtitle-overlay .vtt-bg_magenta { background: rgba(255, 0, 255, 0.85); }
+        .subtitle-overlay .vtt-bg_blue { background: rgba(0, 0, 255, 0.85); }
+
         video::cue {
             background: rgba(0, 0, 0, 0.75);
             color: #ffffff;

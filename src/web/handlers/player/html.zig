@@ -8,6 +8,7 @@ const template_engine = @import("../../../core/template.zig");
 const utils = @import("../../utils.zig");
 const common = @import("common.zig");
 
+const subtitles_js: []const u8 = @embedFile("../../templates/subtitles.js");
 const player_js_tmpl: []const u8 = @embedFile("../../templates/player.js");
 const stats_js_tmpl: []const u8 = @embedFile("../../templates/stats.js");
 const player_html_tmpl: []const u8 = @embedFile("../../templates/player.html");
@@ -236,6 +237,7 @@ fn generatePlayerHtml(
     return template_engine.render(allocator, player_html_tmpl, .{
         .PLAYER_CSS = player_css,
         .STATS_CSS = stats_css,
+        .SUBTITLES_JS = subtitles_js,
         .PLAYER_JS = rendered_js,
         .STATS_JS = rendered_stats_js,
         .TIME_STR = time_str,
