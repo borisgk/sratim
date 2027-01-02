@@ -163,7 +163,7 @@ pub fn generateHtml(
                             var artwork_buf: [48]u8 = undefined;
                             const ep_artwork = utils.resolveArtworkPath(&artwork_buf, ep.still_path, ep.has_thumb, 'e', ep.id);
                             const resolved_artwork = ep_artwork orelse utils.resolveArtworkPath(&artwork_buf, sh.poster_path, sh.has_thumb, 's', sh.id);
-                            const tmdb_prefix: []const u8 = if (ep_artwork != null) "/images/backdrops/original" else "/images/posters/w185";
+                            const tmdb_prefix: []const u8 = if (ep_artwork != null) "/images/stills/w300" else "/images/posters/w185";
                             try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_artwork, tmdb_prefix, ep_badge, progress_pct);
                         }
                     }

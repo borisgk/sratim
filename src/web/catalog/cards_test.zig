@@ -112,7 +112,7 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         "Epic Series",
         "S01E05 - The Finale",
         "/ep_poster.jpg",
-        "/images/backdrops/original",
+        "/images/stills/w300",
         "S1:E5",
         88.2,
     );
@@ -120,7 +120,7 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
     try testing.expect(buf.items.len > 0);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-id=\"777\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "href=\"/player?episode_id=777\"") != null);
-    try testing.expect(std.mem.indexOf(u8, buf.items, "src=\"/images/backdrops/original/ep_poster.jpg\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "src=\"/images/stills/w300/ep_poster.jpg\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "Epic Series") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "S01E05 - The Finale") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "S1:E5") != null);
@@ -135,11 +135,11 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         "Epic Series",
         "S01E05 - The Finale",
         "/local_e_777_v7.jpg",
-        "/images/backdrops/original",
+        "/images/stills/w300",
         "S1:E5",
         50.0,
     );
-    try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "src=\"/images/backdrops/original/local_e_777_v7.jpg\"") != null);
+    try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "src=\"/images/stills/w300/local_e_777_v7.jpg\"") != null);
 
     var fallback_buf = std.ArrayList(u8).empty;
     defer fallback_buf.deinit(alloc);

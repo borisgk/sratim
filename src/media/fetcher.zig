@@ -235,9 +235,11 @@ fn fetchMissingEpisodes(allocator: std.mem.Allocator, io: std.Io, database: *db_
         const episode_data = results.value;
         std.debug.print("TMDB fetcher found episode match: {s}\n", .{episode_data.name});
 
-        tmdb.downloadImages(allocator, io, null, episode_data.still_path, proxy_url) catch |err| {
-            std.debug.print("TMDB fetcher error downloading images for episode: {}\n", .{err});
-        };
+        if (episode_data.still_path) |sp| {
+            tmdb.downloadStillImage(allocator, io, sp, proxy_url) catch |err| {
+                std.debug.print("TMDB fetcher error downloading still for episode: {}\n", .{err});
+            };
+        }
 
         metadata_mod.saveEpisodeMetadataById(database, ep.id, episode_data.id, episode_data.name, episode_data.overview, episode_data.still_path) catch |err| {
             std.debug.print("TMDB fetcher error saving metadata for episode: {}\n", .{err});

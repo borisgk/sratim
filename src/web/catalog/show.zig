@@ -236,7 +236,7 @@ pub fn renderShowPage(
 
         if (ep_still_path_opt != null and ep_still_path_opt.?.len > 0) {
             try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" loading=\"lazy\" alt=\"still\" src=\"");
-            try utils.appendArtworkSrc(&seasons_buf, allocator, "/images/backdrops/original", ep_still_path_opt.?);
+            try utils.appendArtworkSrc(&seasons_buf, allocator, "/images/stills/w300", ep_still_path_opt.?);
             try seasons_buf.appendSlice(allocator, "\">\n");
         }
 

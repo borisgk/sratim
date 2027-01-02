@@ -34,6 +34,7 @@ pub const ParsedShowCredits = shows.ParsedShowCredits;
 pub const fetchEpisode = episodes.fetchEpisode;
 pub const downloadImages = images.downloadImages;
 pub const downloadProfileImage = images.downloadProfileImage;
+pub const downloadStillImage = images.downloadStillImage;
 
 fn trimCleanTitleEnd(raw_name: []const u8, idx: usize) []const u8 {
     var name_end = idx;

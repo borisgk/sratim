@@ -3,6 +3,7 @@ const template_engine = @import("../../core/template.zig");
 const db_mod = @import("../../db/db.zig");
 const logging_mod = @import("../../db/logging.zig");
 const catalog_show = @import("../catalog/show.zig");
+const thumbnailer = @import("../../media/native/thumbnailer.zig");
 
 test "show template renders season tabs and cast when provided" {
     const allocator = std.testing.allocator;
@@ -192,4 +193,57 @@ test "renderShowPage renders progress bar, resume/restart buttons, and watched b
     try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "episode-watched-badge") != null);
     try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "Watched") != null);
     try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "episode-actions") == null);
+}
+
+test "renderShowPage keeps show hero backdrop original and serves episode stills as w300" {
+    const allocator = std.testing.allocator;
+
+    const show = db_mod.schema.Show{
+        .id = 11,
+        .library_id = 1,
+        .path = "shows/art_test",
+        .title = "Art Test Show",
+        .backdrop_path = "/show_hero.jpg",
+        .is_present = true,
+    };
+
+    const episodes = [_]db_mod.schema.Episode{
+        .{ .id = 101, .show_id = 11, .file_path = "s01e01.mkv", .season = 1, .episode = 1, .title = "TMDB Still Ep", .still_path = "/ep_still.jpg", .is_present = true },
+        .{ .id = 102, .show_id = 11, .file_path = "s01e02.mkv", .season = 1, .episode = 2, .title = "Local Thumb Ep", .still_path = null, .has_thumb = true, .is_present = true },
+    };
+
+    const DummyCat = struct {
+        pub fn getPersonById(_: @This(), _: std.mem.Allocator, _: i64) !?db_mod.schema.Person {
+            return null;
+        }
+    };
+
+    const html = try catalog_show.renderShowPage(
+        allocator,
+        show,
+        &.{},
+        &episodes,
+        &.{},
+        null,
+        DummyCat{},
+        false,
+        "csrf_tok",
+    );
+    defer allocator.free(html);
+
+    // Show hero backdrop stays original
+    try std.testing.expect(std.mem.indexOf(u8, html, "/images/backdrops/original/show_hero.jpg") != null);
+
+    // Episode with TMDB still uses w300, never backdrops/original
+    try std.testing.expect(std.mem.indexOf(u8, html, "src=\"/images/stills/w300/ep_still.jpg\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "/images/backdrops/original/ep_still.jpg") == null);
+
+    // Episode with local extracted thumbnail uses /images/stills/w300/local_e_<id>_v<ver>.jpg
+    var expected_local_buf: [96]u8 = undefined;
+    const expected_local = try std.fmt.bufPrint(
+        &expected_local_buf,
+        "src=\"/images/stills/w300/local_e_102_v{d}.jpg\"",
+        .{thumbnailer.CURRENT_THUMB_VERSION},
+    );
+    try std.testing.expect(std.mem.indexOf(u8, html, expected_local) != null);
 }

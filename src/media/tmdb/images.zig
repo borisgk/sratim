@@ -104,3 +104,27 @@ pub fn downloadProfileImage(allocator: std.mem.Allocator, io: std.Io, profile_pa
 
     downloadAndSaveImage(allocator, io, &client, profile_url, dest, "profile image");
 }
+
+pub fn downloadStillImage(allocator: std.mem.Allocator, io: std.Io, still_path: []const u8, proxy_url: ?[]const u8) !void {
+    if (!isValidTmdbImagePath(still_path)) return error.InvalidImagePath;
+
+    main.app_dir.createDirPath(io, "images") catch |err| std.debug.print("Dir create err: {}\n", .{err});
+    main.app_dir.createDirPath(io, "images/stills") catch |err| std.debug.print("Dir create err: {}\n", .{err});
+    main.app_dir.createDirPath(io, "images/stills/w300") catch |err| std.debug.print("Dir create err: {}\n", .{err});
+
+    const dest = try std.fmt.allocPrint(allocator, "images/stills/w300{s}", .{still_path});
+    defer allocator.free(dest);
+
+    // Skip if already cached and non-empty
+    if (main.app_dir.statFile(io, dest, .{})) |st| {
+        if (st.size > 0) return;
+    } else |_| {}
+
+    var client = try client_mod.createClient(allocator, proxy_url);
+    defer client.deinit();
+
+    const still_url = try std.fmt.allocPrint(allocator, "https://image.tmdb.org/t/p/w300{s}", .{still_path});
+    defer allocator.free(still_url);
+
+    downloadAndSaveImage(allocator, io, &client, still_url, dest, "still_w300");
+}
