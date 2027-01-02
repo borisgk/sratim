@@ -9,7 +9,7 @@ const utils = @import("../utils.zig");
 const tmdb = @import("../../media/tmdb.zig");
 const config_mod = @import("../../config.zig");
 
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("../handlers/static.zig");
 const template: []const u8 = @embedFile("../templates/person.html");
 
 pub fn generatePersonHtml(
@@ -194,7 +194,7 @@ pub fn generatePersonHtml(
     defer allocator.free(escaped_role);
 
     return try template_engine.render(allocator, template, .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .PERSON_NAME = escaped_person_name.items,
         .PERSON_AVATAR_HTML = avatar_html,
         .PERSON_ROLE = escaped_role,

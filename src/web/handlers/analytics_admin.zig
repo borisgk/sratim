@@ -4,7 +4,7 @@ const engine = @import("../../storage/engine.zig");
 const logs_engine = @import("../../storage/logs_engine.zig");
 const analytics_mod = @import("../../db/analytics.zig");
 const template_engine = @import("../../core/template.zig");
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("static.zig");
 const analytics_js: []const u8 = @embedFile("../templates/analytics.js");
 const utils = @import("../utils.zig");
 const escapeJsonString = utils.escapeJsonString;
@@ -296,7 +296,7 @@ pub fn serveAnalyticsPage(
     defer allocator.free(peak_str);
 
     const html = try template_engine.render(allocator, @embedFile("../templates/analytics.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .ANALYTICS_DATA_JSON = json_data,
         .ANALYTICS_JS = analytics_js,
         .TOTAL_WATCH_TIME = watch_time_str,

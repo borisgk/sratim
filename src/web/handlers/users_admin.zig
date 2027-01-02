@@ -2,7 +2,7 @@ const std = @import("std");
 const db_mod = @import("../../db/db.zig");
 const users_mod = @import("../../db/users.zig");
 const template_engine = @import("../../core/template.zig");
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("static.zig");
 const security = @import("../security.zig");
 const utils = @import("../utils.zig");
 
@@ -116,7 +116,7 @@ pub fn serveUserManagementPage(
     defer allocator.free(safe_notice);
 
     const html_content = try template_engine.render(allocator, @embedFile("../templates/users_management.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .USER_ROWS = rows_buf.items,
         .NOTICE_DISPLAY = show_notice,
         .NOTICE_MESSAGE = safe_notice,

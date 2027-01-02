@@ -7,7 +7,7 @@ const cards = @import("cards.zig");
 const utils = @import("../utils.zig");
 const build_options = @import("build_options");
 
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("../handlers/static.zig");
 
 /// Generates the HTML catalog of libraries along with recently watched shelf.
 pub fn generateHtml(
@@ -281,7 +281,7 @@ pub fn generateHtml(
         "";
 
     return template_engine.render(allocator, @embedFile("../templates/catalog.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .LIBRARY_CARDS = cards_buf.items,
         .SIDEBAR_LIBRARIES = sidebar_libs_buf.items,
         .RECENTLY_WATCHED_SECTION = recently_watched_section_buf.items,

@@ -7,7 +7,7 @@ const config_mod = @import("../../config.zig");
 const template_engine = @import("../../core/template.zig");
 const security = @import("../security.zig");
 const utils = @import("../utils.zig");
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("static.zig");
 
 pub fn serveLoginPage(request: *std.http.Server.Request, allocator: std.mem.Allocator, error_message: []const u8) !void {
     try serveLoginPageWithStatus(request, allocator, error_message, null, .ok, null);
@@ -55,7 +55,7 @@ fn serveLoginPageWithStatus(
     }
 
     const html_content = try template_engine.render(allocator, @embedFile("../templates/login.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .ERROR_DISPLAY = show_error,
         .ERROR_MESSAGE = msg,
         .REDIRECT = escaped_redirect orelse "",

@@ -48,7 +48,7 @@ test "show template renders season tabs and cast when provided" {
         ;
 
         const rendered = try template_engine.render(allocator, template_str, .{
-            .INLINE_CSS = "/* css */",
+            .STYLE_CSS_URL = "/style.css?v=test",
             .SHOW_TITLE = "Test TV Show",
             .LIBRARY_ID = "42",
             .LIBRARY_NAME = "Shows",
@@ -103,7 +103,7 @@ test "show template renders season tabs and cast when provided" {
         ;
 
         const rendered = try template_engine.render(allocator, template_str, .{
-            .INLINE_CSS = "/* css */",
+            .STYLE_CSS_URL = "/style.css?v=test",
             .SHOW_TITLE = "Mini Series",
             .LIBRARY_ID = "42",
             .LIBRARY_NAME = "Shows",

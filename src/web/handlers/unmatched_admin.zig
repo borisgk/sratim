@@ -2,7 +2,7 @@ const std = @import("std");
 const db_mod = @import("../../db/db.zig");
 const unmatched_db = @import("../../db/unmatched.zig");
 const template_engine = @import("../../core/template.zig");
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("static.zig");
 const utils = @import("../utils.zig");
 
 /// Serves the Unmatched Metadata page at GET /admin/unmatched
@@ -91,7 +91,7 @@ pub fn serveUnmatchedPage(
     const count_str = try std.fmt.bufPrint(&count_buf, "{d}", .{items.len});
 
     const html_content = try template_engine.render(allocator, @embedFile("../templates/unmatched.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .UNMATCHED_ROWS = rows_buf.items,
         .TOTAL_UNMATCHED_COUNT = count_str,
         .CSRF_TOKEN = csrf_token,

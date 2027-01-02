@@ -7,7 +7,7 @@ const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
 const build_options = @import("build_options");
 
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("../handlers/static.zig");
 
 pub fn generateDetailsHtml(
     allocator: std.mem.Allocator,
@@ -268,7 +268,7 @@ pub fn generateDetailsHtml(
     defer allocator.free(escaped_release_date);
 
     return try template_engine.render(allocator, template, .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .TITLE = escaped_title.items,
         .OVERVIEW = escaped_overview.items,
         .RELEASE_DATE = escaped_release_date,

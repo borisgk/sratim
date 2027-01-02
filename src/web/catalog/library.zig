@@ -8,7 +8,7 @@ const cards = @import("cards.zig");
 const utils = @import("../utils.zig");
 const build_options = @import("build_options");
 
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("../handlers/static.zig");
 
 pub fn generateLibraryContentHtml(
     allocator: std.mem.Allocator,
@@ -164,7 +164,7 @@ pub fn generateLibraryContentHtml(
     defer allocator.free(safe_lib_name);
 
     return try template_engine.render(allocator, @embedFile("../templates/library_view.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .LIBRARY_NAME = safe_lib_name,
         .LIBRARY_STATS = stats_str,
         .SEARCH_PLACEHOLDER = search_placeholder,

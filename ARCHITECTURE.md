@@ -114,7 +114,7 @@ The `src/db/` module exposes ergonomic, thread-safe functions that abstract `Sra
   - `admin.zig`: Admin panel routes (`/admin`, `/admin/users/toggle_admin`, etc.).
   - `auth.zig`: Web session login and logout.
   - `browse.zig`: Media catalog browsing and video player HTML rendering.
-  - `static.zig`: Splits public embedded assets (`serveStaticAsset`: CSS, favicon, fonts, and `/assets/*`) from authenticated artwork (`serveImageAsset`: `/images/{category}/{size}/{filename}`, returning `401` when unauthenticated and `private, max-age=31536000, immutable` on success) — serving cached TMDb images (with on-demand proxy fetch) and transparently intercepting locally extracted video thumbnails matching `utils.parseLocalThumbFilename` (`local_{m|e|s}_{id}_v{ver}.jpg`) from `.sratim/cache/thumbs/{m|e|s}_{id}.jpg` with zero TMDb fallback.
+  - `static.zig`: Splits public embedded assets (`serveStaticAsset`: `/style.css?v=<comptime_fnv1a64_hash>` concatenated from `src/web/css/*.css`, favicon, fonts, and `/assets/*`, all served with `Cache-Control: public, max-age=31536000, immutable`) from authenticated artwork (`serveImageAsset`: `/images/{category}/{size}/{filename}`, returning `401` when unauthenticated and `private, max-age=31536000, immutable` on success) — serving cached TMDb images (with on-demand proxy fetch) and transparently intercepting locally extracted video thumbnails matching `utils.parseLocalThumbFilename` (`local_{m|e|s}_{id}_v{ver}.jpg`) from `.sratim/cache/thumbs/{m|e|s}_{id}.jpg` with zero TMDb fallback.
 - **Handlers (`src/web/handlers/`)**:
   - `api_v1/`: External v1 JSON handlers (`auth.zig`, `library.zig`, `media.zig`) serving authentication, library items, zero-disk-I/O `GET /api/v1/show` (`audio_tracks: null` until probed, optional `?probe=1`, plus additive `duration_sec`, `progress_percent`, and `watched` episode fields), single-item write-through cached `GET /api/v1/movie` and `GET /api/v1/episode` (`runtime`, `duration_sec`, `resume_position`, `audio_tracks`), and the recently-watched shelf.
   - `library.zig`: Request parsing, JSON serialization, and response writing for library actions.
@@ -128,8 +128,8 @@ The `src/db/` module exposes ergonomic, thread-safe functions that abstract `Sra
 - **Templates (`src/web/templates/`)**:
   - Responsive HTML templates (`admin.html`, `library_view.html`, `movie_details.html`, `show_details.html`, `person_details.html`, `login.html`, `dashboard.html`).
   - Web player frontend (`player.html`, `player.js`, `subtitles.js`, `player.css`, `stats.js`, `stats.css`): In-browser MSE video streaming engine, auto-hiding **Resumed at `MM:SS` · Start over** toast when resuming past `0:00`, XSS-safe formatted subtitle renderer (`SubtitleRenderer` via `Document.parseHTML` with `DOMParser` fallback and strict DOM allowlist), audio track manager, Chromecast integration, and resilient back navigation supporting fullscreen exits and auto-hide controls.
-- **Styling (`src/web/style.css`)**:
-  - Unified CSS stylesheet using modern dark UI aesthetics, glassmorphism, responsive grids, and clean action buttons.
+- **Styling (`src/web/css/`)**:
+  - Modular dark-UI stylesheets (`base.css`, `login.css`, `admin.css`, `catalog.css`, `details.css`) concatenated at `comptime` inside `handlers/static.zig` and linked via a content-hashed `/style.css?v=<hash>` URL across all HTML templates (zero inline stylesheet duplication, immutable browser caching). Standalone player styles remain isolated in `templates/player.css` and `templates/stats.css`.
 
 ### `src/media/` — Streaming & Native Transcoding Pipeline
 - **[`src/media/native/mkv/`](file:///Users/borisk/Programming/Zig/sratim/src/media/native/mkv/) & [`src/media/native/isobmff/`](file:///Users/borisk/Programming/Zig/sratim/src/media/native/isobmff/)**:

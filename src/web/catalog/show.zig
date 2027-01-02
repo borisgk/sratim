@@ -5,7 +5,7 @@ const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
 const build_options = @import("build_options");
 
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("../handlers/static.zig");
 const show_view_template: []const u8 = @embedFile("../templates/show_view.html");
 
 pub fn renderCastCard(
@@ -476,7 +476,7 @@ pub fn renderShowPage(
     defer allocator.free(safe_lib_name);
 
     return try template_engine.render(allocator, show_view_template, .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .SHOW_TITLE = safe_show_title,
         .SHOW_STATS = show_stats,
         .SHOW_POSTER_HTML = poster_html.items,

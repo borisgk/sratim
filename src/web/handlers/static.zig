@@ -3,7 +3,20 @@ const main = @import("../../main.zig");
 const config_mod = @import("../../config.zig");
 const tmdb_client = @import("../../media/tmdb/client.zig");
 const utils = @import("../utils.zig");
-pub const global_css: []const u8 = @embedFile("../style.css");
+pub const global_css: []const u8 =
+    @embedFile("../css/base.css") ++ "\n" ++
+    @embedFile("../css/login.css") ++ "\n" ++
+    @embedFile("../css/admin.css") ++ "\n" ++
+    @embedFile("../css/catalog.css") ++ "\n" ++
+    @embedFile("../css/details.css");
+
+pub const style_css_hash: [16]u8 = blk: {
+    @setEvalBranchQuota(500_000);
+    const digest = std.hash.Fnv1a_64.hash(global_css);
+    break :blk std.fmt.bytesToHex(std.mem.toBytes(std.mem.nativeToBig(u64, digest)), .lower);
+};
+
+pub const style_css_url: []const u8 = "/style.css?v=" ++ &style_css_hash;
 pub const favicon_ico = @embedFile("../favicon.ico");
 pub const font_rubik_latin = @embedFile("../fonts/rubik-latin.woff2");
 pub const font_rubik_latin_ext = @embedFile("../fonts/rubik-latin-ext.woff2");
@@ -213,4 +226,36 @@ pub fn serveImageAsset(request: *std.http.Server.Request, allocator: std.mem.All
 
     try request.respond("Not Found", .{ .status = .not_found });
     return true;
+}
+
+test "serveStaticAsset serves cache-busted /style.css?v=<hash> with immutable CSS headers" {
+    const allocator = std.testing.allocator;
+
+    try std.testing.expect(std.mem.startsWith(u8, style_css_url, "/style.css?v="));
+    try std.testing.expectEqual(@as(usize, "/style.css?v=".len + 16), style_css_url.len);
+    for (style_css_url["/style.css?v=".len..]) |ch| {
+        try std.testing.expect((ch >= '0' and ch <= '9') or (ch >= 'a' and ch <= 'f'));
+    }
+
+    const raw_req = try std.fmt.allocPrint(allocator, "GET {s} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{style_css_url});
+    defer allocator.free(raw_req);
+
+    var in_reader = std.Io.Reader.fixed(raw_req);
+    var out = std.Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
+
+    var srv = std.http.Server.init(&in_reader, &out.writer);
+    var req = try srv.receiveHead();
+    const served = try serveStaticAsset(&req);
+    try std.testing.expect(served);
+
+    const resp = out.written();
+    const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+    const head = resp[0..sep];
+    const body = resp[sep + 4 ..];
+
+    try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+    try std.testing.expect(std.mem.indexOf(u8, head, "content-type: text/css; charset=utf-8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, head, "Cache-Control: public, max-age=31536000, immutable") != null);
+    try std.testing.expectEqualStrings(global_css, body);
 }

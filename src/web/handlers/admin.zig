@@ -4,7 +4,7 @@ const admin_db = @import("../../db/admin.zig");
 const library_mod = @import("../../db/library.zig");
 const utils = @import("../utils.zig");
 const template_engine = @import("../../core/template.zig");
-const global_css: []const u8 = @embedFile("../style.css");
+const static_handler = @import("static.zig");
 
 /// Serves the Admin Dashboard page displaying catalog, storage, user, and unmatched metrics.
 pub fn serveAdminPage(request: *std.http.Server.Request, allocator: std.mem.Allocator, database: *db_mod.Database, csrf_token: []const u8) !void {
@@ -93,7 +93,7 @@ pub fn serveAdminPage(request: *std.http.Server.Request, allocator: std.mem.Allo
     }
 
     const html_content = try template_engine.render(allocator, @embedFile("../templates/admin.html"), .{
-        .INLINE_CSS = global_css,
+        .STYLE_CSS_URL = static_handler.style_css_url,
         .TOTAL_MOVIES = movies_str,
         .TOTAL_SHOWS = shows_str,
         .TOTAL_EPISODES = episodes_str,
