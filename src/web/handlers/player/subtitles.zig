@@ -4,6 +4,7 @@ const metadata_mod = @import("../../../db/metadata.zig");
 const subtitles_mod = @import("../../../media/subtitles.zig");
 const config_mod = @import("../../../config.zig");
 const main = @import("../../../main.zig");
+const security = @import("../../security.zig");
 const utils = @import("../../utils.zig");
 const common = @import("common.zig");
 
@@ -35,14 +36,21 @@ pub fn handleSubtitles(
     config: *const config_mod.Config,
     io: std.Io,
 ) !void {
+    const allowed_origin = security.resolveAllowedCorsOrigin(request, config.allowed_origins);
+
     if (request.head.method == .OPTIONS) {
+        var opt_headers = std.ArrayList(std.http.Header).empty;
+        defer opt_headers.deinit(allocator);
+        try opt_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+        if (allowed_origin) |origin| {
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-methods", .value = "GET, OPTIONS" });
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-headers", .value = "Content-Type, Authorization" });
+            try opt_headers.append(allocator, .{ .name = "access-control-max-age", .value = "86400" });
+        }
         try request.respond("", .{
             .status = .no_content,
-            .extra_headers = &.{
-                .{ .name = "access-control-allow-origin", .value = "*" },
-                .{ .name = "access-control-allow-methods", .value = "GET, OPTIONS" },
-                .{ .name = "access-control-allow-headers", .value = "content-type" },
-            },
+            .extra_headers = opt_headers.items,
         });
         return;
     }
@@ -75,13 +83,17 @@ pub fn handleSubtitles(
         if (cached_vtt) |vtt_data| {
             defer allocator.free(vtt_data);
             if (vtt_data.len > 0) {
+                var cached_headers = std.ArrayList(std.http.Header).empty;
+                defer cached_headers.deinit(allocator);
+                try cached_headers.append(allocator, .{ .name = "content-type", .value = "text/vtt; charset=utf-8" });
+                try cached_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+                if (allowed_origin) |origin| {
+                    try cached_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+                }
+                try cached_headers.append(allocator, .{ .name = "cache-control", .value = "private, max-age=86400" });
                 try request.respond(vtt_data, .{
                     .status = .ok,
-                    .extra_headers = &.{
-                        .{ .name = "content-type", .value = "text/vtt; charset=utf-8" },
-                        .{ .name = "access-control-allow-origin", .value = "*" },
-                        .{ .name = "cache-control", .value = "public, max-age=86400" },
-                    },
+                    .extra_headers = cached_headers.items,
                 });
                 return;
             }
@@ -94,15 +106,22 @@ pub fn handleSubtitles(
     const resp_buf = try allocator.alloc(u8, 8192);
     defer allocator.free(resp_buf);
 
+    var sub_headers = std.ArrayList(std.http.Header).empty;
+    defer sub_headers.deinit(allocator);
+    try sub_headers.append(allocator, .{ .name = "content-type", .value = "text/vtt; charset=utf-8" });
+    try sub_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+    if (allowed_origin) |origin| {
+        try sub_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+    }
+    try sub_headers.appendSlice(allocator, &.{
+        .{ .name = "x-accel-buffering", .value = "no" },
+        .{ .name = "cache-control", .value = "private, max-age=86400" },
+    });
+
     var resp = try request.respondStreaming(resp_buf, .{
         .respond_options = .{
             .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "text/vtt; charset=utf-8" },
-                .{ .name = "access-control-allow-origin", .value = "*" },
-                .{ .name = "x-accel-buffering", .value = "no" },
-                .{ .name = "cache-control", .value = "public, max-age=86400" },
-            },
+            .extra_headers = sub_headers.items,
         },
     });
 

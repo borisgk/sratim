@@ -14,6 +14,7 @@ pub fn renderCastCard(
     name: []const u8,
     character: ?[]const u8,
     profile_path: ?[]const u8,
+    is_admin: bool,
 ) !void {
     try writer.appendSlice(allocator, "        <a href=\"/person?id=");
     var id_buf: [24]u8 = undefined;
@@ -36,9 +37,13 @@ pub fn renderCastCard(
         try utils.escapeHtml(writer, allocator, name);
         try writer.appendSlice(allocator, "\" loading=\"lazy\" onerror=\"if(!this.dataset.triedTmdb){this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185");
         try writer.appendSlice(allocator, safe_p_js);
-        try writer.appendSlice(allocator, "';fetch('/api/images/cache?path='+encodeURIComponent('");
-        try writer.appendSlice(allocator, safe_p_js);
-        try writer.appendSlice(allocator, "')).catch(()=>{});}else{this.style.display='none';this.nextElementSibling.style.display='flex';}\">\n");
+        if (is_admin) {
+            try writer.appendSlice(allocator, "';fetch('/api/images/cache?path='+encodeURIComponent('");
+            try writer.appendSlice(allocator, safe_p_js);
+            try writer.appendSlice(allocator, "'),{method:'POST',headers:{'X-CSRF-Token':document.querySelector('meta[name=csrf-token]')?.content||''}}).catch(()=>{});}else{this.style.display='none';this.nextElementSibling.style.display='flex';}\">\n");
+        } else {
+            try writer.appendSlice(allocator, "';}else{this.style.display='none';this.nextElementSibling.style.display='flex';}\">\n");
+        }
         try writer.appendSlice(allocator, "                <div class=\"cast-avatar-placeholder\" style=\"display:none;\">\n");
         try writer.appendSlice(allocator, "                    <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" width=\"40\" height=\"40\">\n");
         try writer.appendSlice(allocator, "                        <path d=\"M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2\"></path>\n");
@@ -351,7 +356,7 @@ pub fn renderShowPage(
                 }
             }
 
-            try renderCastCard(&cast_buf, allocator, c.person_id, c.name, c.character, profile_path);
+            try renderCastCard(&cast_buf, allocator, c.person_id, c.name, c.character, profile_path, is_admin);
         }
 
         try cast_buf.appendSlice(allocator, "    </div>\n</section>\n");

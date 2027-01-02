@@ -190,7 +190,7 @@ pub fn route(
     }
 
     if (std.mem.startsWith(u8, target, "/api/images/cache")) {
-        metadata_handler.handleApiImageCache(request, allocator, io, config) catch |err| {
+        metadata_handler.handleApiImageCache(request, allocator, io, config, session_info.is_admin) catch |err| {
             std.debug.print("API Image Cache error: {}\n", .{err});
             try request.respond("Internal Server Error", .{ .status = .internal_server_error });
         };

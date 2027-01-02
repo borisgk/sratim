@@ -4,6 +4,7 @@ const metadata_mod = @import("../../../db/metadata.zig");
 const streamer = @import("../../../media/streamer.zig");
 const media_metadata = @import("../../../media/metadata.zig");
 const config_mod = @import("../../../config.zig");
+const security = @import("../../security.zig");
 const utils = @import("../../utils.zig");
 const common = @import("common.zig");
 const isobmff = @import("../../../media/native/isobmff.zig");
@@ -19,15 +20,21 @@ pub fn handleStream(
     io: std.Io,
     resp_buf: []u8,
 ) !void {
+    const allowed_origin = security.resolveAllowedCorsOrigin(request, config.allowed_origins);
+
     if (request.head.method == .OPTIONS) {
+        var opt_headers = std.ArrayList(std.http.Header).empty;
+        defer opt_headers.deinit(allocator);
+        try opt_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+        if (allowed_origin) |origin| {
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-methods", .value = "GET, OPTIONS, HEAD" });
+            try opt_headers.append(allocator, .{ .name = "access-control-allow-headers", .value = "Range, Content-Type, Authorization" });
+            try opt_headers.append(allocator, .{ .name = "access-control-max-age", .value = "86400" });
+        }
         try request.respond("", .{
             .status = .no_content,
-            .extra_headers = &.{
-                .{ .name = "access-control-allow-origin", .value = "*" },
-                .{ .name = "access-control-allow-methods", .value = "GET, OPTIONS, HEAD" },
-                .{ .name = "access-control-allow-headers", .value = "Range, Content-Type, Authorization" },
-                .{ .name = "access-control-max-age", .value = "86400" },
-            },
+            .extra_headers = opt_headers.items,
         });
         return;
     }
@@ -131,12 +138,16 @@ pub fn handleStream(
     }
 
     if (!is_supported) {
+        var err_headers = std.ArrayList(std.http.Header).empty;
+        defer err_headers.deinit(allocator);
+        try err_headers.append(allocator, .{ .name = "content-type", .value = "text/plain" });
+        try err_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+        if (allowed_origin) |origin| {
+            try err_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+        }
         try request.respond("Unsupported media container or codec for native streaming.", .{
             .status = .unsupported_media_type,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "text/plain" },
-                .{ .name = "access-control-allow-origin", .value = "*" },
-            },
+            .extra_headers = err_headers.items,
         });
         return;
     }
@@ -157,23 +168,30 @@ pub fn handleStream(
     }
     const safe_audio_codec = if (safe_audio_codec_len > 0) safe_audio_codec_buf[0..safe_audio_codec_len] else "AAC";
 
+    var stream_headers = std.ArrayList(std.http.Header).empty;
+    defer stream_headers.deinit(allocator);
+    try stream_headers.append(allocator, .{ .name = "content-type", .value = "video/mp4" });
+    try stream_headers.append(allocator, .{ .name = "vary", .value = "Origin" });
+    if (allowed_origin) |origin| {
+        try stream_headers.append(allocator, .{ .name = "access-control-allow-origin", .value = origin });
+        try stream_headers.append(allocator, .{ .name = "access-control-expose-headers", .value = "x-actual-start-time, x-stream-engine, x-audio-engine, x-original-audio-codec" });
+    }
+    try stream_headers.appendSlice(allocator, &.{
+        .{ .name = "accept-ranges", .value = "bytes" },
+        .{ .name = "cache-control", .value = "no-cache, no-store, must-revalidate" },
+        .{ .name = "pragma", .value = "no-cache" },
+        .{ .name = "expires", .value = "0" },
+        .{ .name = "x-accel-buffering", .value = "no" },
+        .{ .name = "x-actual-start-time", .value = actual_start_str },
+        .{ .name = "x-stream-engine", .value = if (is_native) "native-fmp4" else "ffmpeg" },
+        .{ .name = "x-audio-engine", .value = audio_mode_str },
+        .{ .name = "x-original-audio-codec", .value = safe_audio_codec },
+    });
+
     var resp = try request.respondStreaming(resp_buf, .{
         .respond_options = .{
             .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "video/mp4" },
-                .{ .name = "access-control-allow-origin", .value = "*" },
-                .{ .name = "access-control-expose-headers", .value = "x-actual-start-time, x-stream-engine, x-audio-engine, x-original-audio-codec" },
-                .{ .name = "accept-ranges", .value = "bytes" },
-                .{ .name = "cache-control", .value = "no-cache, no-store, must-revalidate" },
-                .{ .name = "pragma", .value = "no-cache" },
-                .{ .name = "expires", .value = "0" },
-                .{ .name = "x-accel-buffering", .value = "no" },
-                .{ .name = "x-actual-start-time", .value = actual_start_str },
-                .{ .name = "x-stream-engine", .value = if (is_native) "native-fmp4" else "ffmpeg" },
-                .{ .name = "x-audio-engine", .value = audio_mode_str },
-                .{ .name = "x-original-audio-codec", .value = safe_audio_codec },
-            },
+            .extra_headers = stream_headers.items,
         },
     });
 

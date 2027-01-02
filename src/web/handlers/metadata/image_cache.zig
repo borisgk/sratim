@@ -10,7 +10,29 @@ pub fn handleApiImageCache(
     allocator: std.mem.Allocator,
     io: std.Io,
     config: *const config_mod.Config,
+    is_admin: bool,
 ) !void {
+    if (request.head.method != .POST) {
+        request.respond("{\"success\":false,\"error\":\"Method not allowed\"}", .{
+            .status = .method_not_allowed,
+            .extra_headers = &.{
+                .{ .name = "content-type", .value = "application/json" },
+                .{ .name = "allow", .value = "POST" },
+            },
+        }) catch return;
+        return;
+    }
+
+    if (!is_admin) {
+        request.respond("{\"success\":false,\"error\":\"Admin access required\"}", .{
+            .status = .forbidden,
+            .extra_headers = &.{
+                .{ .name = "content-type", .value = "application/json" },
+            },
+        }) catch return;
+        return;
+    }
+
     var raw_path: []const u8 = "";
     if (std.mem.indexOf(u8, request.head.target, "?")) |q_idx| {
         const params = request.head.target[q_idx + 1 ..];
@@ -108,4 +130,53 @@ pub fn handleApiImageCache(
         .{ .name = "cache-control", .value = "no-cache" },
     };
     request.respond("{\"success\":true}", .{ .extra_headers = &headers_buf, .status = .ok }) catch return;
+}
+
+test "WEB-07: handleApiImageCache requires POST and admin access" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const cfg = config_mod.Config{ .port = 8000 };
+
+    const send = struct {
+        fn run(a: std.mem.Allocator, io_ctx: std.Io, c: *const config_mod.Config, admin: bool, raw: []const u8) ![]u8 {
+            var in_reader = std.Io.Reader.fixed(raw);
+            var out = std.Io.Writer.Allocating.init(a);
+            errdefer out.deinit();
+            var srv = std.http.Server.init(&in_reader, &out.writer);
+            var req = try srv.receiveHead();
+            try handleApiImageCache(&req, a, io_ctx, c, admin);
+            return try out.toOwnedSlice();
+        }
+    }.run;
+
+    // 1. GET -> 405 Method Not Allowed with Allow: POST
+    {
+        const resp = try send(allocator, io, &cfg, true, "GET /api/images/cache?path=/abc.jpg HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 405 Method Not Allowed\r\n"));
+        try std.testing.expect(std.mem.indexOf(u8, resp, "allow: POST") != null);
+    }
+
+    // 2. POST non-admin -> 403 Forbidden
+    {
+        const resp = try send(allocator, io, &cfg, false, "POST /api/images/cache?path=/abc.jpg HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 403 Forbidden\r\n"));
+    }
+
+    // 3. POST admin missing path -> 400 Bad Request
+    {
+        const resp = try send(allocator, io, &cfg, true, "POST /api/images/cache HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 400 Bad Request\r\n"));
+    }
+
+    // 4. POST admin local thumb -> 200 OK (no TMDB fetch)
+    {
+        const resp = try send(allocator, io, &cfg, true, "POST /api/images/cache?path=local_m_42_v7.jpg HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n");
+        defer allocator.free(resp);
+        try std.testing.expect(std.mem.startsWith(u8, resp, "HTTP/1.1 200 OK\r\n"));
+    }
 }

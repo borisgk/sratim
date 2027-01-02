@@ -20,24 +20,38 @@ const catalog_router = @import("routers/catalog.zig");
 const api_v1_router = @import("routers/api_v1.zig");
 const utils = @import("utils.zig");
 
-fn verifyOptionalPlaybackToken(
+/// Authorizes requests to `/stream?`, `/subtitles?`, and `/api/v1/play?` (WEB-01 Phase C).
+/// When `?token=` is explicitly supplied, it MUST be valid for the requested media scope/ID
+/// (no session fallback, so clients reliably receive 401 and refresh expired play tokens).
+/// Otherwise requires a valid `Authorization: Bearer` or `Cookie: session=` session.
+pub fn authorizePlaybackRequest(
+    request: *std.http.Server.Request,
     allocator: std.mem.Allocator,
     io: std.Io,
-    target: []const u8,
+    database: *db_mod.Database,
     playback_secret: *const [security.PLAYBACK_SECRET_HEX_LEN]u8,
 ) bool {
-    const token = utils.parseQueryString(allocator, target, "token") orelse return true;
-    defer allocator.free(token);
+    const target = request.head.target;
+    if (utils.parseQueryString(allocator, target, "token")) |token| {
+        defer allocator.free(token);
 
-    const movie_id = utils.parseQueryInt(i64, target, "id");
-    const episode_id = utils.parseQueryInt(i64, target, "episode_id");
-    const now = std.Io.Timestamp.now(io, .real).toSeconds();
+        const movie_id = utils.parseQueryInt(i64, target, "id");
+        const episode_id = utils.parseQueryInt(i64, target, "episode_id");
+        const now = std.Io.Timestamp.now(io, .real).toSeconds();
 
-    if (movie_id) |mid| {
-        return security.verifyPlaybackToken(playback_secret, token, .movie, mid, now);
+        if (movie_id) |mid| {
+            return security.verifyPlaybackToken(playback_secret, token, .movie, mid, now);
+        }
+        if (episode_id) |eid| {
+            return security.verifyPlaybackToken(playback_secret, token, .episode, eid, now);
+        }
+        return false;
     }
-    if (episode_id) |eid| {
-        return security.verifyPlaybackToken(playback_secret, token, .episode, eid, now);
+
+    const session_token = auth_handler.extractBearerToken(request) orelse auth_handler.extractCookieToken(request) orelse return false;
+    if (session_mod.getSession(database, allocator, session_token) catch null) |si| {
+        allocator.free(si.username);
+        return true;
     }
     return false;
 }
@@ -127,9 +141,9 @@ pub fn handleConnection(
             continue;
         }
 
-        // Route: Media Streamer (Phase A additive: verify ?token= when supplied, keep legacy pass-through until Phase C)
+        // Route: Media Streamer (Phase C enforced: requires valid ?token= or Bearer/Cookie session; OPTIONS passes through for CORS)
         if (std.mem.startsWith(u8, target, "/stream?")) {
-            if (!verifyOptionalPlaybackToken(allocator, io, target, playback_secret)) {
+            if (method != .OPTIONS and !authorizePlaybackRequest(&request, allocator, io, database, playback_secret)) {
                 request.respond("Unauthorized", .{ .status = .unauthorized }) catch return;
                 continue;
             }
@@ -137,7 +151,7 @@ pub fn handleConnection(
             player_stream.handleStream(&request, allocator, database, config, io, &stream_resp_buf) catch return;
             continue;
         } else if (std.mem.startsWith(u8, target, "/subtitles?")) {
-            if (!verifyOptionalPlaybackToken(allocator, io, target, playback_secret)) {
+            if (method != .OPTIONS and !authorizePlaybackRequest(&request, allocator, io, database, playback_secret)) {
                 request.respond("Unauthorized", .{ .status = .unauthorized }) catch return;
                 continue;
             }
@@ -146,7 +160,7 @@ pub fn handleConnection(
             };
             continue;
         } else if (std.mem.startsWith(u8, target, "/api/v1/play?")) {
-            if (!verifyOptionalPlaybackToken(allocator, io, target, playback_secret)) {
+            if (method != .OPTIONS and !authorizePlaybackRequest(&request, allocator, io, database, playback_secret)) {
                 request.respond("{\"success\":false,\"error\":\"Unauthorized\"}", .{
                     .status = .unauthorized,
                     .extra_headers = &.{
@@ -156,12 +170,12 @@ pub fn handleConnection(
                 continue;
             }
             var stream_resp_buf: [8192]u8 = undefined;
-            player_raw.handleRawPlay(&request, allocator, database, &stream_resp_buf, io) catch return;
+            player_raw.handleRawPlay(&request, allocator, database, config, &stream_resp_buf, io) catch return;
             continue;
         }
 
-        // Static assets handler (/style.css, /favicon.ico, /fonts/*, /images/*)
-        const served_static = static_handler.serveStaticAsset(&request, allocator, io, config) catch |err| {
+        // Public static assets handler (/style.css, /favicon.ico, /fonts/*, /assets/*)
+        const served_static = static_handler.serveStaticAsset(&request) catch |err| {
             std.debug.print("Static asset error: {}\n", .{err});
             return;
         };
@@ -190,6 +204,16 @@ pub fn handleConnection(
                 continue;
             }
 
+            if (std.mem.startsWith(u8, target, "/images/")) {
+                request.respond("Unauthorized", .{
+                    .status = .unauthorized,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "text/plain" },
+                    },
+                }) catch return;
+                continue;
+            }
+
             var loc_buf = std.ArrayList(u8).empty;
             defer loc_buf.deinit(allocator);
             loc_buf.appendSlice(allocator, "/login") catch return;
@@ -211,23 +235,25 @@ pub fn handleConnection(
 
         const session_info = session_info_opt.?;
 
-        // Centralized CSRF guard for cookie-authenticated mutating API requests (WEB-13).
-        // Form-POST routes validate X-CSRF-Token or `_csrf` inside their handlers after reading body.
+        // Authenticated artwork routes (/images/*, WEB-07 Phase C)
+        const served_image = static_handler.serveImageAsset(&request, allocator, io, config) catch |err| {
+            std.debug.print("Image asset error: {}\n", .{err});
+            return;
+        };
+        if (served_image) continue;
+
+        // Centralized strict CSRF guard for all cookie-authenticated mutating API requests (WEB-13 / Phase C).
+        // Bearer-authenticated requests are CSRF-exempt; form-POST routes validate CSRF inside their handlers.
         const is_mutation = (method == .POST or method == .PUT or method == .DELETE);
-        if (auth_method == .cookie and is_mutation) {
-            const is_shared_api = std.mem.startsWith(u8, target, "/api/watch/event") or std.mem.startsWith(u8, target, "/api/v1/");
-            const is_web_only_api = std.mem.startsWith(u8, target, "/api/library/") or std.mem.startsWith(u8, target, "/api/metadata/");
-            if (is_shared_api or is_web_only_api) {
-                const allow_native = is_shared_api;
-                if (!security.validateRequestCsrf(&request, session_info.csrf_token, allow_native)) {
-                    request.respond("{\"success\":false,\"error\":\"Invalid CSRF token\"}", .{
-                        .status = .forbidden,
-                        .extra_headers = &.{
-                            .{ .name = "content-type", .value = "application/json" },
-                        },
-                    }) catch return;
-                    continue;
-                }
+        if (auth_method == .cookie and is_mutation and std.mem.startsWith(u8, target, "/api/")) {
+            if (!security.validateRequestCsrf(&request, session_info.csrf_token, false)) {
+                request.respond("{\"success\":false,\"error\":\"Invalid CSRF token\"}", .{
+                    .status = .forbidden,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "application/json" },
+                    },
+                }) catch return;
+                continue;
             }
         }
 
@@ -272,4 +298,106 @@ pub fn handleConnection(
         // Unknown route
         request.respond("Not found", .{ .status = .not_found }) catch return;
     }
+}
+
+test "WEB-01 Phase C: authorizePlaybackRequest enforces token or session with no fallback on explicit token" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const test_dir = "tmp/test_server_playback_auth";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, test_dir) catch {};
+
+    var catalog = db_mod.engine.SratimStorage.init(
+        allocator,
+        io,
+        test_dir ++ "/sratim.json",
+        test_dir ++ "/sratim.wal",
+        test_dir ++ "/persons",
+    );
+    defer catalog.deinit();
+
+    var database = db_mod.Database{ .catalog = &catalog, .logs = null };
+    const session_tok = try session_mod.createSession(&database, allocator, io, "alice", false);
+    defer allocator.free(session_tok);
+
+    const raw_secret: [32]u8 = @splat(0x5a);
+    const secret: [security.PLAYBACK_SECRET_HEX_LEN]u8 = std.fmt.bytesToHex(raw_secret, .lower);
+    const now = std.Io.Timestamp.now(io, .real).toSeconds();
+
+    const valid_movie_tok = try security.signPlaybackToken(allocator, &secret, .movie, 42, now);
+    defer allocator.free(valid_movie_tok);
+    const expired_movie_tok = try security.signPlaybackToken(allocator, &secret, .movie, 42, now - security.PLAY_TOKEN_TTL_SECS - 60);
+    defer allocator.free(expired_movie_tok);
+
+    const checkReq = struct {
+        fn run(a: std.mem.Allocator, io_ctx: std.Io, db: *db_mod.Database, sec: *const [security.PLAYBACK_SECRET_HEX_LEN]u8, raw: []const u8) !bool {
+            var in_reader = std.Io.Reader.fixed(raw);
+            var out = std.Io.Writer.Allocating.init(a);
+            defer out.deinit();
+            var srv = std.http.Server.init(&in_reader, &out.writer);
+            var req = try srv.receiveHead();
+            return authorizePlaybackRequest(&req, a, io_ctx, db, sec);
+        }
+    }.run;
+
+    // 1. Unauthenticated -> denied
+    try std.testing.expect(!try checkReq(allocator, io, &database, &secret, "GET /stream?id=42 HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+    // 2. Valid ?token= without session -> allowed
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?id=42&token={s} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{valid_movie_tok});
+        defer allocator.free(raw);
+        try std.testing.expect(try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 3. Wrong ID with valid movie token -> denied
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?id=99&token={s} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{valid_movie_tok});
+        defer allocator.free(raw);
+        try std.testing.expect(!try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 4. Wrong scope (episode_id) with valid movie token -> denied
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?episode_id=42&token={s} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{valid_movie_tok});
+        defer allocator.free(raw);
+        try std.testing.expect(!try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 5. Expired ?token= with valid Bearer session -> MUST still be denied (no fallback)
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?id=42&token={s} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {s}\r\n\r\n", .{ expired_movie_tok, session_tok });
+        defer allocator.free(raw);
+        try std.testing.expect(!try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 6. Tampered ?token= with valid Cookie session -> MUST still be denied
+    {
+        const tampered = try allocator.dupe(u8, valid_movie_tok);
+        defer allocator.free(tampered);
+        tampered[tampered.len - 1] = if (tampered[tampered.len - 1] == '0') '1' else '0';
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?id=42&token={s} HTTP/1.1\r\nHost: localhost\r\nCookie: session={s}\r\n\r\n", .{ tampered, session_tok });
+        defer allocator.free(raw);
+        try std.testing.expect(!try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 7. Missing ?token= with valid Bearer -> allowed
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /stream?id=42 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {s}\r\n\r\n", .{session_tok});
+        defer allocator.free(raw);
+        try std.testing.expect(try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 8. Missing ?token= with valid Cookie -> allowed
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /subtitles?episode_id=7&track=0 HTTP/1.1\r\nHost: localhost\r\nCookie: session={s}\r\n\r\n", .{session_tok});
+        defer allocator.free(raw);
+        try std.testing.expect(try checkReq(allocator, io, &database, &secret, raw));
+    }
+
+    // 9. Missing ?token= with invalid Bearer -> denied
+    try std.testing.expect(!try checkReq(allocator, io, &database, &secret, "GET /api/v1/play?id=42 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer invalid_token\r\n\r\n"));
 }

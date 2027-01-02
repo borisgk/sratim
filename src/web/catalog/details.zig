@@ -14,6 +14,7 @@ pub fn generateDetailsHtml(
     database: *db_mod.Database,
     movie_id: i64,
     username: []const u8,
+    is_admin: bool,
     csrf_token: []const u8,
 ) ![]u8 {
     const template = @embedFile("../templates/details.html");
@@ -195,21 +196,38 @@ pub fn generateDetailsHtml(
                 const safe_p_js = try utils.escapeJsAttrAlloc(allocator, p);
                 defer allocator.free(safe_p_js);
 
-                const card_html = try std.fmt.allocPrint(allocator,
-                    \\        <a href="/person?id={d}" class="cast-card">
-                    \\            <div class="cast-avatar-wrapper">
-                    \\                <img class="cast-avatar" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';fetch('/api/images/cache?path='+encodeURIComponent('{s}')).catch(()=>{{}});}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
-                    \\                <div class="cast-avatar-placeholder" style="display:none;">
-                    \\                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="40" height="40">
-                    \\                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
-                    \\                        <circle cx="12" cy="7" r="4"></circle>
-                    \\                    </svg>
-                    \\                </div>
-                    \\            </div>
-                    \\            <div class="cast-name">{s}</div>
-                    \\            <div class="cast-character">{s}</div>
-                    \\        </a>
-                , .{ c.person_id, safe_p_html, escaped_cast_name.items, safe_p_js, safe_p_js, escaped_cast_name.items, escaped_char.items });
+                const card_html = if (is_admin)
+                    try std.fmt.allocPrint(allocator,
+                        \\        <a href="/person?id={d}" class="cast-card">
+                        \\            <div class="cast-avatar-wrapper">
+                        \\                <img class="cast-avatar" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';fetch('/api/images/cache?path='+encodeURIComponent('{s}'),{{method:'POST',headers:{{'X-CSRF-Token':document.querySelector('meta[name=csrf-token]')?.content||''}}}}).catch(()=>{{}});}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
+                        \\                <div class="cast-avatar-placeholder" style="display:none;">
+                        \\                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="40" height="40">
+                        \\                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                        \\                        <circle cx="12" cy="7" r="4"></circle>
+                        \\                    </svg>
+                        \\                </div>
+                        \\            </div>
+                        \\            <div class="cast-name">{s}</div>
+                        \\            <div class="cast-character">{s}</div>
+                        \\        </a>
+                    , .{ c.person_id, safe_p_html, escaped_cast_name.items, safe_p_js, safe_p_js, escaped_cast_name.items, escaped_char.items })
+                else
+                    try std.fmt.allocPrint(allocator,
+                        \\        <a href="/person?id={d}" class="cast-card">
+                        \\            <div class="cast-avatar-wrapper">
+                        \\                <img class="cast-avatar" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
+                        \\                <div class="cast-avatar-placeholder" style="display:none;">
+                        \\                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="40" height="40">
+                        \\                        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                        \\                        <circle cx="12" cy="7" r="4"></circle>
+                        \\                    </svg>
+                        \\                </div>
+                        \\            </div>
+                        \\            <div class="cast-name">{s}</div>
+                        \\            <div class="cast-character">{s}</div>
+                        \\        </a>
+                    , .{ c.person_id, safe_p_html, escaped_cast_name.items, safe_p_js, escaped_cast_name.items, escaped_char.items });
                 defer allocator.free(card_html);
                 try cast_section_buf.appendSlice(allocator, card_html);
             } else {

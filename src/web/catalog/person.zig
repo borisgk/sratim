@@ -117,7 +117,7 @@ pub fn generatePersonHtml(
     defer escaped_person_name.deinit(allocator);
     try utils.escapeHtml(&escaped_person_name, allocator, person.name);
 
-    const avatar_html = try renderAvatarHtml(allocator, person.profile_path, escaped_person_name.items);
+    const avatar_html = try renderAvatarHtml(allocator, person.profile_path, escaped_person_name.items, is_admin);
     defer allocator.free(avatar_html);
 
     const role_str = determineRole(credits, person.known_for_department);
@@ -255,22 +255,33 @@ fn formatItemCount(allocator: std.mem.Allocator, movie_count: usize, show_count:
     }
 }
 
-fn renderAvatarHtml(allocator: std.mem.Allocator, profile_path: ?[]const u8, escaped_person_name: []const u8) ![]u8 {
+fn renderAvatarHtml(allocator: std.mem.Allocator, profile_path: ?[]const u8, escaped_person_name: []const u8, is_admin: bool) ![]u8 {
     if (profile_path) |p| {
         const safe_p_html = try utils.escapeHtmlAlloc(allocator, p);
         defer allocator.free(safe_p_html);
         const safe_p_js = try utils.escapeJsAttrAlloc(allocator, p);
         defer allocator.free(safe_p_js);
 
+        if (is_admin) {
+            return std.fmt.allocPrint(allocator,
+                \\<img class="person-avatar-large" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';fetch('/api/images/cache?path='+encodeURIComponent('{s}'),{{method:'POST',headers:{{'X-CSRF-Token':document.querySelector('meta[name=csrf-token]')?.content||''}}}}).catch(()=>{{}});}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
+                \\<div class="person-avatar-large-placeholder" style="display:none;">
+                \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
+                \\        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                \\        <circle cx="12" cy="7" r="4"></circle>
+                \\    </svg>
+                \\</div>
+            , .{ safe_p_html, escaped_person_name, safe_p_js, safe_p_js });
+        }
         return std.fmt.allocPrint(allocator,
-            \\<img class="person-avatar-large" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';fetch('/api/images/cache?path='+encodeURIComponent('{s}')).catch(()=>{{}});}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
+            \\<img class="person-avatar-large" src="/images/profiles/w185{s}" alt="{s}" loading="lazy" onerror="if(!this.dataset.triedTmdb){{this.dataset.triedTmdb='1';this.src='https://image.tmdb.org/t/p/w185{s}';}}else{{this.style.display='none';this.nextElementSibling.style.display='flex';}}">
             \\<div class="person-avatar-large-placeholder" style="display:none;">
             \\    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48">
             \\        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
             \\        <circle cx="12" cy="7" r="4"></circle>
             \\    </svg>
             \\</div>
-        , .{ safe_p_html, escaped_person_name, safe_p_js, safe_p_js });
+        , .{ safe_p_html, escaped_person_name, safe_p_js });
     } else {
         return allocator.dupe(u8,
             \\<div class="person-avatar-large-placeholder">

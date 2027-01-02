@@ -71,7 +71,7 @@ pub fn route(
             return true;
         };
 
-        const html_content = catalog_details.generateDetailsHtml(allocator, database, movie_id, session_info.username, session_info.csrf_token[0..]) catch |err| {
+        const html_content = catalog_details.generateDetailsHtml(allocator, database, movie_id, session_info.username, session_info.is_admin, session_info.csrf_token[0..]) catch |err| {
             std.debug.print("Details view error: {}\n", .{err});
             if (err == error.MovieNotFound) {
                 try request.respond("Movie not found", .{ .status = .not_found });

@@ -177,6 +177,46 @@ pub fn checkOriginMatchesHost(origin: []const u8, host: []const u8) bool {
     return std.ascii.eqlIgnoreCase(authority, trimmed_host);
 }
 
+/// Resolves an allowed CORS `Origin` header value against same-origin (`Host`) and `allowed_origins` (WEB-01).
+/// Never allows wildcard `"*"` or `"null"`. Returns the trimmed request `Origin` slice if permitted, else `null`.
+pub fn resolveAllowedCorsOrigin(
+    request: *std.http.Server.Request,
+    allowed_origins: []const []const u8,
+) ?[]const u8 {
+    var origin_opt: ?[]const u8 = null;
+    var host_opt: ?[]const u8 = null;
+    var headers = request.iterateHeaders();
+    while (headers.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "origin")) {
+            if (origin_opt == null) origin_opt = header.value;
+        } else if (std.ascii.eqlIgnoreCase(header.name, "host")) {
+            if (host_opt == null) host_opt = header.value;
+        }
+    }
+
+    const raw_origin = origin_opt orelse return null;
+    const trimmed_origin = std.mem.trim(u8, raw_origin, " \t\r\n");
+    if (trimmed_origin.len == 0) return null;
+    if (std.ascii.eqlIgnoreCase(trimmed_origin, "null")) return null;
+
+    const norm_origin = std.mem.trimEnd(u8, trimmed_origin, "/");
+    if (host_opt) |host| {
+        if (checkOriginMatchesHost(norm_origin, host)) {
+            return trimmed_origin;
+        }
+    }
+
+    for (allowed_origins) |entry| {
+        const norm_allowed = std.mem.trimEnd(u8, std.mem.trim(u8, entry, " \t\r\n"), "/");
+        if (norm_allowed.len == 0 or std.mem.eql(u8, norm_allowed, "*")) continue;
+        if (std.ascii.eqlIgnoreCase(norm_origin, norm_allowed)) {
+            return trimmed_origin;
+        }
+    }
+
+    return null;
+}
+
 /// Validates CSRF for cookie-authenticated mutating requests.
 /// When `allow_native_client` is true, requests lacking `Origin`, `Sec-Fetch-Site`, and `Referer`
 /// (e.g. existing Android TV OkHttp clients) are permitted without a CSRF header while all browser
@@ -644,4 +684,64 @@ test "WEB-17: LoginRateLimiter enforces pair lockout, backoff, success reset, an
         limiter.recordFailureLocked("1.2.3.4", uname, t0);
     }
     try std.testing.expect(limiter.checkLocked("1.2.3.4", "fresh_user", t0) != null);
+}
+
+test "WEB-01: resolveAllowedCorsOrigin enforces same-origin and configured allowlist" {
+    const allocator = std.testing.allocator;
+    const allowed = &[_][]const u8{ "https://cast.example.com/", "*" };
+
+    // Missing Origin -> null
+    {
+        const raw = "GET /stream?id=1 HTTP/1.1\r\nHost: sratim.local:8000\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expect(resolveAllowedCorsOrigin(&req, allowed) == null);
+    }
+
+    // Origin: null -> null
+    {
+        const raw = "GET /stream?id=1 HTTP/1.1\r\nHost: sratim.local:8000\r\nOrigin: null\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expect(resolveAllowedCorsOrigin(&req, allowed) == null);
+    }
+
+    // Same-origin matching Host -> echoed Origin
+    {
+        const raw = "GET /stream?id=1 HTTP/1.1\r\nHost: sratim.local:8000\r\nOrigin: https://sratim.local:8000\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expectEqualStrings("https://sratim.local:8000", resolveAllowedCorsOrigin(&req, allowed).?);
+    }
+
+    // Configured allowlist match (case-insensitive, trailing slash ignored in config) -> echoed Origin
+    {
+        const raw = "GET /stream?id=1 HTTP/1.1\r\nHost: sratim.local:8000\r\nOrigin: HTTPS://Cast.Example.com\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expectEqualStrings("HTTPS://Cast.Example.com", resolveAllowedCorsOrigin(&req, allowed).?);
+    }
+
+    // Unlisted Origin rejected even when wildcard "*" is present in allowed_origins
+    {
+        const raw = "GET /stream?id=1 HTTP/1.1\r\nHost: sratim.local:8000\r\nOrigin: https://evil.example\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expect(resolveAllowedCorsOrigin(&req, allowed) == null);
+    }
 }

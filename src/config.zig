@@ -35,6 +35,7 @@ pub const Config = struct {
     tmdb_proxy: ?[]const u8 = null,
     media_engine: MediaEngineConfig = .{},
     trusted_proxies: []const []const u8 = &.{},
+    allowed_origins: []const []const u8 = &.{},
     secure_cookies: bool = false,
     playback_secret: ?[]const u8 = null,
 
@@ -71,6 +72,27 @@ pub const Config = struct {
             }
             trusted_proxies = list;
         }
+        errdefer {
+            if (trusted_proxies.len > 0) {
+                for (trusted_proxies) |entry| allocator.free(entry);
+                allocator.free(trusted_proxies);
+            }
+        }
+
+        var allowed_origins: []const []const u8 = &.{};
+        if (parsed.value.allowed_origins.len > 0) {
+            const list = try allocator.alloc([]const u8, parsed.value.allowed_origins.len);
+            var initialized: usize = 0;
+            errdefer {
+                for (list[0..initialized]) |entry| allocator.free(entry);
+                allocator.free(list);
+            }
+            for (parsed.value.allowed_origins, 0..) |entry, i| {
+                list[i] = try allocator.dupe(u8, std.mem.trim(u8, entry, " \t\r\n"));
+                initialized += 1;
+            }
+            allowed_origins = list;
+        }
 
         return .{
             .port = parsed.value.port,
@@ -78,6 +100,7 @@ pub const Config = struct {
             .tmdb_proxy = proxy,
             .media_engine = parsed.value.media_engine,
             .trusted_proxies = trusted_proxies,
+            .allowed_origins = allowed_origins,
             .secure_cookies = parsed.value.secure_cookies,
             .playback_secret = playback_secret,
         };
@@ -91,6 +114,10 @@ pub const Config = struct {
             for (self.trusted_proxies) |entry| allocator.free(entry);
             allocator.free(self.trusted_proxies);
         }
+        if (self.allowed_origins.len > 0) {
+            for (self.allowed_origins) |entry| allocator.free(entry);
+            allocator.free(self.allowed_origins);
+        }
     }
 
     pub fn getTmdbToken(self: Config) []const u8 {
@@ -100,3 +127,37 @@ pub const Config = struct {
         return HARDCODED_TMDB_TOKEN;
     }
 };
+
+test "Config.load parses trusted_proxies and allowed_origins" {
+    const allocator = std.testing.allocator;
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+
+    const test_dir = "tmp/test_config_load";
+    try std.Io.Dir.cwd().createDirPath(io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(io, test_dir) catch {};
+
+    const cfg_path = test_dir ++ "/config.json";
+    const json =
+        \\{
+        \\  "port": 8123,
+        \\  "trusted_proxies": [" 127.0.0.1 ", "::1"],
+        \\  "allowed_origins": [" https://www.gstatic.com/ ", "https://tv.example.com"],
+        \\  "secure_cookies": true
+        \\}
+    ;
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = cfg_path, .data = json });
+
+    var cfg = try Config.load(allocator, io, cfg_path);
+    defer cfg.deinit(allocator);
+
+    try std.testing.expectEqual(@as(u16, 8123), cfg.port);
+    try std.testing.expect(cfg.secure_cookies);
+    try std.testing.expectEqual(@as(usize, 2), cfg.trusted_proxies.len);
+    try std.testing.expectEqualStrings("127.0.0.1", cfg.trusted_proxies[0]);
+    try std.testing.expectEqualStrings("::1", cfg.trusted_proxies[1]);
+    try std.testing.expectEqual(@as(usize, 2), cfg.allowed_origins.len);
+    try std.testing.expectEqualStrings("https://www.gstatic.com/", cfg.allowed_origins[0]);
+    try std.testing.expectEqualStrings("https://tv.example.com", cfg.allowed_origins[1]);
+}

@@ -14,9 +14,9 @@ pub const bg_movies = @embedFile("../assets/movies.png");
 pub const bg_shows = @embedFile("../assets/shows.png");
 pub const bg_other = @embedFile("../assets/other.png");
 
-/// Checks if the request target matches a known static asset route.
+/// Checks if the request target matches a known public static asset route.
 /// If matched, serves the static asset and returns `true`. Otherwise returns `false`.
-pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Allocator, io: std.Io, config: *const config_mod.Config) !bool {
+pub fn serveStaticAsset(request: *std.http.Server.Request) !bool {
     const target = request.head.target;
 
     // Route: Stylesheet
@@ -98,102 +98,119 @@ pub fn serveStaticAsset(request: *std.http.Server.Request, allocator: std.mem.Al
         return true;
     }
 
-    // Route: TMDB Images (with on-demand caching)
-    if (std.mem.startsWith(u8, target, "/images/")) {
-        const query_idx = std.mem.indexOf(u8, target, "?");
-        const clean_target = if (query_idx) |idx| target[0..idx] else target;
-        const raw_rel_path = clean_target["/images/".len..];
+    return false;
+}
 
-        const decoded = allocator.dupe(u8, raw_rel_path) catch {
-            try request.respond("Internal Server Error", .{ .status = .internal_server_error });
-            return true;
-        };
-        defer allocator.free(decoded);
-        const rel_path = std.Uri.percentDecodeInPlace(decoded);
+/// Serves authenticated TMDB and locally generated artwork under `/images/*` (WEB-07).
+/// Must only be called after authentication has succeeded.
+pub fn serveImageAsset(request: *std.http.Server.Request, allocator: std.mem.Allocator, io: std.Io, config: *const config_mod.Config) !bool {
+    const target = request.head.target;
 
-        // Strictly validate "{category}/{size}/{filename}" (no traversal, query/fragment, or arbitrary dirs)
-        if (!utils.isValidTmdbCacheRelPath(rel_path)) {
-            try request.respond("Invalid path", .{ .status = .bad_request });
-            return true;
-        }
+    if (!std.mem.startsWith(u8, target, "/images/")) {
+        return false;
+    }
 
-        // Intercept versioned local video thumbnails (e.g. /images/posters/w185/local_m_42_v7.jpg)
-        // and serve them directly from .sratim/cache/thumbs/{prefix}_{id}.jpg without ever querying TMDB.
-        const filename = rel_path[(std.mem.lastIndexOfScalar(u8, rel_path, '/') orelse 0) + 1 ..];
-        if (utils.parseLocalThumbFilename(filename)) |thumb_ref| {
-            const thumb_file_path = try std.fmt.allocPrint(allocator, "cache/thumbs/{c}_{d}.jpg", .{ thumb_ref.prefix, thumb_ref.id });
-            defer allocator.free(thumb_file_path);
+    if (request.head.method != .GET and request.head.method != .HEAD) {
+        try request.respond("Method Not Allowed", .{
+            .status = .method_not_allowed,
+            .extra_headers = &.{
+                .{ .name = "allow", .value = "GET, HEAD" },
+            },
+        });
+        return true;
+    }
 
-            if (main.app_dir.readFileAlloc(io, thumb_file_path, allocator, std.Io.Limit.limited(4 * 1024 * 1024))) |file_contents| {
-                defer allocator.free(file_contents);
-                try request.respond(file_contents, .{
-                    .status = .ok,
-                    .extra_headers = &.{
-                        .{ .name = "content-type", .value = "image/jpeg" },
-                        .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
-                    },
-                });
-                return true;
-            } else |_| {}
+    const query_idx = std.mem.indexOf(u8, target, "?");
+    const clean_target = if (query_idx) |idx| target[0..idx] else target;
+    const raw_rel_path = clean_target["/images/".len..];
 
-            try request.respond("Not Found", .{ .status = .not_found });
-            return true;
-        }
+    const decoded = allocator.dupe(u8, raw_rel_path) catch {
+        try request.respond("Internal Server Error", .{ .status = .internal_server_error });
+        return true;
+    };
+    defer allocator.free(decoded);
+    const rel_path = std.Uri.percentDecodeInPlace(decoded);
 
-        const file_path = try std.fmt.allocPrint(allocator, "images/{s}", .{rel_path});
-        defer allocator.free(file_path);
+    // Strictly validate "{category}/{size}/{filename}" (no traversal, query/fragment, or arbitrary dirs)
+    if (!utils.isValidTmdbCacheRelPath(rel_path)) {
+        try request.respond("Invalid path", .{ .status = .bad_request });
+        return true;
+    }
 
-        // 1. Serve from local cache if present
-        if (main.app_dir.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(10 * 1024 * 1024))) |file_contents| {
+    // Intercept versioned local video thumbnails (e.g. /images/posters/w185/local_m_42_v7.jpg)
+    // and serve them directly from .sratim/cache/thumbs/{prefix}_{id}.jpg without ever querying TMDB.
+    const filename = rel_path[(std.mem.lastIndexOfScalar(u8, rel_path, '/') orelse 0) + 1 ..];
+    if (utils.parseLocalThumbFilename(filename)) |thumb_ref| {
+        const thumb_file_path = try std.fmt.allocPrint(allocator, "cache/thumbs/{c}_{d}.jpg", .{ thumb_ref.prefix, thumb_ref.id });
+        defer allocator.free(thumb_file_path);
+
+        if (main.app_dir.readFileAlloc(io, thumb_file_path, allocator, std.Io.Limit.limited(4 * 1024 * 1024))) |file_contents| {
             defer allocator.free(file_contents);
             try request.respond(file_contents, .{
                 .status = .ok,
                 .extra_headers = &.{
                     .{ .name = "content-type", .value = "image/jpeg" },
-                    .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
+                    .{ .name = "Cache-Control", .value = "private, max-age=31536000, immutable" },
                 },
             });
             return true;
         } else |_| {}
 
-        // 2. On-demand proxy fetch from TMDB and cache to disk
-        // rel_path format is "{category}/{size}/{filename}", e.g. "profiles/w185/abc.jpg"
-        if (std.mem.indexOfScalar(u8, rel_path, '/')) |slash_idx| {
-            const tmdb_subpath = rel_path[slash_idx + 1 ..];
-            const tmdb_url = try std.fmt.allocPrint(allocator, "https://image.tmdb.org/t/p/{s}", .{tmdb_subpath});
-            defer allocator.free(tmdb_url);
-
-            if (tmdb_client.createClient(allocator, config.tmdb_proxy)) |*client_val| {
-                var client = client_val.*;
-                defer client.deinit();
-
-                if (client.get(tmdb_url, .{})) |response| {
-                    var res = response;
-                    defer res.deinit();
-
-                    if (res.status.isSuccess() and res.body != null and res.body.?.len > 0) {
-                        const body = res.body.?;
-                        if (std.mem.lastIndexOfScalar(u8, file_path, '/')) |last_slash| {
-                            main.app_dir.createDirPath(io, file_path[0..last_slash]) catch {};
-                        }
-                        utils.writeFileAtomic(main.app_dir, io, allocator, file_path, body) catch {};
-
-                        try request.respond(body, .{
-                            .status = .ok,
-                            .extra_headers = &.{
-                                .{ .name = "content-type", .value = "image/jpeg" },
-                                .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
-                            },
-                        });
-                        return true;
-                    }
-                } else |_| {}
-            } else |_| {}
-        }
-
         try request.respond("Not Found", .{ .status = .not_found });
         return true;
     }
 
-    return false;
+    const file_path = try std.fmt.allocPrint(allocator, "images/{s}", .{rel_path});
+    defer allocator.free(file_path);
+
+    // 1. Serve from local cache if present
+    if (main.app_dir.readFileAlloc(io, file_path, allocator, std.Io.Limit.limited(10 * 1024 * 1024))) |file_contents| {
+        defer allocator.free(file_contents);
+        try request.respond(file_contents, .{
+            .status = .ok,
+            .extra_headers = &.{
+                .{ .name = "content-type", .value = "image/jpeg" },
+                .{ .name = "Cache-Control", .value = "private, max-age=31536000, immutable" },
+            },
+        });
+        return true;
+    } else |_| {}
+
+    // 2. On-demand proxy fetch from TMDB and cache to disk
+    // rel_path format is "{category}/{size}/{filename}", e.g. "profiles/w185/abc.jpg"
+    if (std.mem.indexOfScalar(u8, rel_path, '/')) |slash_idx| {
+        const tmdb_subpath = rel_path[slash_idx + 1 ..];
+        const tmdb_url = try std.fmt.allocPrint(allocator, "https://image.tmdb.org/t/p/{s}", .{tmdb_subpath});
+        defer allocator.free(tmdb_url);
+
+        if (tmdb_client.createClient(allocator, config.tmdb_proxy)) |*client_val| {
+            var client = client_val.*;
+            defer client.deinit();
+
+            if (client.get(tmdb_url, .{})) |response| {
+                var res = response;
+                defer res.deinit();
+
+                if (res.status.isSuccess() and res.body != null and res.body.?.len > 0) {
+                    const body = res.body.?;
+                    if (std.mem.lastIndexOfScalar(u8, file_path, '/')) |last_slash| {
+                        main.app_dir.createDirPath(io, file_path[0..last_slash]) catch {};
+                    }
+                    utils.writeFileAtomic(main.app_dir, io, allocator, file_path, body) catch {};
+
+                    try request.respond(body, .{
+                        .status = .ok,
+                        .extra_headers = &.{
+                            .{ .name = "content-type", .value = "image/jpeg" },
+                            .{ .name = "Cache-Control", .value = "private, max-age=31536000, immutable" },
+                        },
+                    });
+                    return true;
+                }
+            } else |_| {}
+        } else |_| {}
+    }
+
+    try request.respond("Not Found", .{ .status = .not_found });
+    return true;
 }
