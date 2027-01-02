@@ -49,9 +49,9 @@ pub fn generateHtml(
     } else {
         for (libraries) |lib| {
             const bg_image = switch (lib.lib_type) {
-                .Movies => "/assets/movies.png",
-                .Shows => "/assets/shows.png",
-                .Other => "/assets/other.png",
+                .Movies => "/assets/movies.webp",
+                .Shows => "/assets/shows.webp",
+                .Other => "/assets/other.webp",
             };
 
             const card_start = try std.fmt.allocPrint(allocator, "            <a href=\"/library?id={d}\" class=\"library-card\" data-name=\"", .{lib.id});
@@ -130,9 +130,10 @@ pub fn generateHtml(
                     }
 
                     recent_count += 1;
+                    const prio: cards.ImagePriority = if (recent_count == 1) .high else if (recent_count <= 6) .eager else .lazy;
                     var poster_buf: [48]u8 = undefined;
                     const resolved_poster = utils.resolveArtworkPath(&poster_buf, mov.poster_path, mov.has_thumb, 'm', mov.id);
-                    try cards.appendMovieCard(&recent_cards_buf, allocator, item.item_id, null, mov.clean_name, mov.title, resolved_poster, null, progress_pct, false, null);
+                    try cards.appendMovieCard(&recent_cards_buf, allocator, item.item_id, null, mov.clean_name, mov.title, resolved_poster, null, progress_pct, false, null, prio);
                 }
             }
         } else if (item.media_type == .episode) {
@@ -160,11 +161,12 @@ pub fn generateHtml(
                             }
 
                             recent_count += 1;
+                            const prio: cards.ImagePriority = if (recent_count == 1) .high else if (recent_count <= 6) .eager else .lazy;
                             var artwork_buf: [48]u8 = undefined;
                             const ep_artwork = utils.resolveArtworkPath(&artwork_buf, ep.still_path, ep.has_thumb, 'e', ep.id);
                             const resolved_artwork = ep_artwork orelse utils.resolveArtworkPath(&artwork_buf, sh.poster_path, sh.has_thumb, 's', sh.id);
                             const tmdb_prefix: []const u8 = if (ep_artwork != null) "/images/stills/w300" else "/images/posters/w185";
-                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_artwork, tmdb_prefix, ep_badge, progress_pct);
+                            try cards.appendEpisodeRecentCard(&recent_cards_buf, allocator, item.item_id, sh.title, ep_display_name, resolved_artwork, tmdb_prefix, ep_badge, progress_pct, prio);
                         }
                     }
                 }
@@ -230,7 +232,8 @@ pub fn generateHtml(
             \\    </div>
             \\    <div class="hub-carousel-row" id="recently-added-row">
         );
-        for (recently_added) |ra| {
+        for (recently_added, 0..) |ra, ra_idx| {
+            const prio: cards.ImagePriority = if (recent_count == 0 and ra_idx == 0) .high else if (ra_idx < 6) .eager else .lazy;
             const href_prefix = if (ra.kind == .movie) "/details?id=" else "/show?id=";
             var poster_buf: [48]u8 = undefined;
             const thumb_prefix: u8 = if (ra.kind == .movie) 'm' else 's';
@@ -242,13 +245,17 @@ pub fn generateHtml(
             try utils.escapeHtml(&recently_added_section_buf, allocator, ra.title);
             try recently_added_section_buf.appendSlice(allocator, "\">\n");
             if (resolved_poster) |rp| {
-                try recently_added_section_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
+                try recently_added_section_buf.appendSlice(allocator, "                <img class=\"poster-img\" width=\"185\" height=\"278\" ");
+                try cards.appendImgLoadingAttrs(&recently_added_section_buf, allocator, prio);
+                try recently_added_section_buf.appendSlice(allocator, " alt=\"\" src=\"");
                 try utils.appendArtworkSrc(&recently_added_section_buf, allocator, "/images/posters/w185", rp);
                 try recently_added_section_buf.appendSlice(allocator, "\">\n");
             }
-            const link_str = try std.fmt.allocPrint(allocator, "                <a href=\"{s}{d}\" class=\"play-link\"></a>\n", .{ href_prefix, ra.id });
+            const link_str = try std.fmt.allocPrint(allocator, "                <a href=\"{s}{d}\" class=\"play-link\" aria-label=\"", .{ href_prefix, ra.id });
             defer allocator.free(link_str);
             try recently_added_section_buf.appendSlice(allocator, link_str);
+            try utils.escapeHtml(&recently_added_section_buf, allocator, ra.title);
+            try recently_added_section_buf.appendSlice(allocator, "\"></a>\n");
             try recently_added_section_buf.appendSlice(allocator, "                <div class=\"card-content\">\n                    <div class=\"card-top\">\n                        <div class=\"icon-wrapper\">\n                            <svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" width=\"24\" height=\"24\"><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" rx=\"2.18\" ry=\"2.18\"/><line x1=\"7\" y1=\"2\" x2=\"7\" y2=\"22\"/><line x1=\"17\" y1=\"2\" x2=\"17\" y2=\"22\"/><line x1=\"2\" y1=\"12\" x2=\"22\" y2=\"12\"/></svg>\n                        </div>\n                    </div>\n");
             if (ra.badge.len > 0) {
                 try recently_added_section_buf.appendSlice(allocator, "                    <div class=\"card-bottom\">\n                        <span class=\"type-badge\">");

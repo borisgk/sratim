@@ -97,7 +97,7 @@
         }
         .seek-bar:hover { height: 8px; }
         .seek-fill { background: #3b82f6; height: 100%; width: 0%; pointer-events: none; border-radius: 3px; }
-        .time { font-variant-numeric: tabular-nums; font-size: 0.9rem; font-weight: 500; }
+        .time { font-variant-numeric: tabular-nums; font-size: 0.9rem; font-weight: 500; white-space: nowrap; }
         #audio-menu {
             position: absolute;
             bottom: 75px;

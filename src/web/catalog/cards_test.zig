@@ -21,12 +21,18 @@ test "appendMovieCard generates valid HTML without errors" {
         45.5,
         true,
         "director actor",
+        .high,
     );
 
     try testing.expect(buf.items.len > 0);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-id=\"12345\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-tmdb-id=\"99999\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "has-poster") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "width=\"185\" height=\"278\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "fetchpriority=\"high\" decoding=\"async\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "loading=\"lazy\"") == null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "alt=\"\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"Test Movie (Hebrew Title)\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "src=\"/images/posters/w185/poster123.jpg\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "href=\"/details?id=12345\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "context-menu-btn") != null);
@@ -48,12 +54,14 @@ test "appendMovieCard generates valid HTML without errors" {
         null,
         false,
         null,
+        .lazy,
     );
 
     try testing.expect(buf.items.len > 0);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-id=\"67890\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "has-poster") == null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "context-menu-btn") == null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"Simple Movie\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "Simple Movie") != null);
 }
 
@@ -72,11 +80,16 @@ test "appendShowCard generates valid HTML without errors" {
         "/show_poster.jpg",
         54321,
         true,
+        .eager,
     );
 
     try testing.expect(buf.items.len > 0);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-id=\"42\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-tmdb-id=\"54321\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "width=\"185\" height=\"278\" decoding=\"async\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "loading=\"lazy\"") == null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "alt=\"\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"Breaking Show\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "href=\"/show?id=42\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "Breaking Show") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "context-menu-btn") != null);
@@ -91,6 +104,7 @@ test "appendShowCard generates valid HTML without errors" {
         null,
         null,
         false,
+        .lazy,
     );
 
     try testing.expect(buf.items.len > 0);
@@ -115,11 +129,16 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         "/images/stills/w300",
         "S1:E5",
         88.2,
+        .high,
     );
 
     try testing.expect(buf.items.len > 0);
     try testing.expect(std.mem.indexOf(u8, buf.items, "data-id=\"777\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "href=\"/player?episode_id=777\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "width=\"300\" height=\"169\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "fetchpriority=\"high\" decoding=\"async\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "alt=\"\"") != null);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "aria-label=\"Epic Series - S01E05 - The Finale\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "src=\"/images/stills/w300/ep_poster.jpg\"") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "Epic Series") != null);
     try testing.expect(std.mem.indexOf(u8, buf.items, "S01E05 - The Finale") != null);
@@ -138,7 +157,9 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         "/images/stills/w300",
         "S1:E5",
         50.0,
+        .lazy,
     );
+    try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "loading=\"lazy\" decoding=\"async\"") != null);
     try testing.expect(std.mem.indexOf(u8, thumb_buf.items, "src=\"/images/stills/w300/local_e_777_v7.jpg\"") != null);
 
     var fallback_buf = std.ArrayList(u8).empty;
@@ -153,6 +174,8 @@ test "appendEpisodeRecentCard generates valid HTML without errors" {
         "/images/posters/w185",
         "S1:E5",
         null,
+        .eager,
     );
+    try testing.expect(std.mem.indexOf(u8, fallback_buf.items, "width=\"185\" height=\"278\" decoding=\"async\"") != null);
     try testing.expect(std.mem.indexOf(u8, fallback_buf.items, "src=\"/images/posters/w185/show_poster.jpg\"") != null);
 }

@@ -142,10 +142,5 @@ pub fn handleShow(
     );
     defer allocator.free(html);
 
-    try request.respond(html, .{
-        .status = .ok,
-        .extra_headers = &.{
-            .{ .name = "content-type", .value = "text/html; charset=utf-8" },
-        },
-    });
+    try utils.respondHtml(request, allocator, html);
 }

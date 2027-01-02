@@ -1,6 +1,17 @@
 const std = @import("std");
 const utils = @import("../utils.zig");
 
+pub const ImagePriority = enum { high, eager, lazy };
+
+/// Appends loading/priority/decoding attributes for a card image.
+pub fn appendImgLoadingAttrs(buf: *std.ArrayList(u8), allocator: std.mem.Allocator, priority: ImagePriority) !void {
+    switch (priority) {
+        .high => try buf.appendSlice(allocator, "fetchpriority=\"high\" decoding=\"async\""),
+        .eager => try buf.appendSlice(allocator, "decoding=\"async\""),
+        .lazy => try buf.appendSlice(allocator, "loading=\"lazy\" decoding=\"async\""),
+    }
+}
+
 /// Appends a movie card HTML element to the cards buffer.
 pub fn appendMovieCard(
     cards_buf: *std.ArrayList(u8),
@@ -14,6 +25,7 @@ pub fn appendMovieCard(
     progress_pct: ?f64,
     is_admin: bool,
     extra_search_terms: ?[]const u8,
+    img_priority: ImagePriority,
 ) !void {
     var tmdb_id_buf: [32]u8 = undefined;
     const tmdb_id_str = if (tmdb_id) |tid| (std.fmt.bufPrint(&tmdb_id_buf, "{d}", .{tid}) catch "") else "";
@@ -42,7 +54,9 @@ pub fn appendMovieCard(
     try cards_buf.appendSlice(allocator, "\">\n");
 
     if (poster_path_opt != null and poster_path_opt.?.len > 0) {
-        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
+        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" width=\"185\" height=\"278\" ");
+        try appendImgLoadingAttrs(cards_buf, allocator, img_priority);
+        try cards_buf.appendSlice(allocator, " alt=\"\" src=\"");
         try utils.appendArtworkSrc(cards_buf, allocator, "/images/posters/w185", poster_path_opt.?);
         try cards_buf.appendSlice(allocator, "\">\n");
     }
@@ -81,8 +95,10 @@ pub fn appendMovieCard(
 
     try cards_buf.appendSlice(allocator, "            <a href=\"/details?id=");
     try cards_buf.appendSlice(allocator, movie_id_str);
+    try cards_buf.appendSlice(allocator, "\" class=\"play-link\" aria-label=\"");
+    try utils.escapeHtml(cards_buf, allocator, display_title);
     try cards_buf.appendSlice(allocator,
-        \\" class="play-link"></a>
+        \\"></a>
         \\
         \\            <div class="card-content">
         \\                <div class="card-top">
@@ -128,6 +144,7 @@ pub fn appendShowCard(
     poster_path_opt: ?[]const u8,
     tmdb_id: ?i64,
     is_admin: bool,
+    img_priority: ImagePriority,
 ) !void {
     var tmdb_id_buf: [32]u8 = undefined;
     const tmdb_id_str = if (tmdb_id) |tid| (std.fmt.bufPrint(&tmdb_id_buf, "{d}", .{tid}) catch "") else "";
@@ -147,7 +164,9 @@ pub fn appendShowCard(
     try cards_buf.appendSlice(allocator, "\">\n");
 
     if (poster_path_opt != null and poster_path_opt.?.len > 0) {
-        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
+        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" width=\"185\" height=\"278\" ");
+        try appendImgLoadingAttrs(cards_buf, allocator, img_priority);
+        try cards_buf.appendSlice(allocator, " alt=\"\" src=\"");
         try utils.appendArtworkSrc(cards_buf, allocator, "/images/posters/w185", poster_path_opt.?);
         try cards_buf.appendSlice(allocator, "\">\n");
     }
@@ -186,8 +205,10 @@ pub fn appendShowCard(
 
     try cards_buf.appendSlice(allocator, "            <a href=\"/show?id=");
     try cards_buf.appendSlice(allocator, show_id_str);
+    try cards_buf.appendSlice(allocator, "\" class=\"play-link\" aria-label=\"");
+    try utils.escapeHtml(cards_buf, allocator, title);
     try cards_buf.appendSlice(allocator,
-        \\" class="play-link"></a>
+        \\"></a>
         \\
         \\            <div class="card-content">
         \\                <div class="card-top">
@@ -218,6 +239,7 @@ pub fn appendEpisodeRecentCard(
     tmdb_prefix: []const u8,
     ep_badge: []const u8,
     progress_pct: ?f64,
+    img_priority: ImagePriority,
 ) !void {
     var episode_id_buf: [32]u8 = undefined;
     const episode_id_str = std.fmt.bufPrint(&episode_id_buf, "{d}", .{episode_id}) catch "";
@@ -235,15 +257,26 @@ pub fn appendEpisodeRecentCard(
     try cards_buf.appendSlice(allocator, "\">\n");
 
     if (artwork_path_opt != null and artwork_path_opt.?.len > 0) {
-        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" loading=\"lazy\" alt=\"poster\" src=\"");
+        const dims = if (std.mem.startsWith(u8, tmdb_prefix, "/images/stills/"))
+            "width=\"300\" height=\"169\" "
+        else
+            "width=\"185\" height=\"278\" ";
+        try cards_buf.appendSlice(allocator, "                <img class=\"poster-img\" ");
+        try cards_buf.appendSlice(allocator, dims);
+        try appendImgLoadingAttrs(cards_buf, allocator, img_priority);
+        try cards_buf.appendSlice(allocator, " alt=\"\" src=\"");
         try utils.appendArtworkSrc(cards_buf, allocator, tmdb_prefix, artwork_path_opt.?);
         try cards_buf.appendSlice(allocator, "\">\n");
     }
 
     try cards_buf.appendSlice(allocator, "            <a href=\"/player?episode_id=");
     try cards_buf.appendSlice(allocator, episode_id_str);
+    try cards_buf.appendSlice(allocator, "\" class=\"play-link\" aria-label=\"");
+    try utils.escapeHtml(cards_buf, allocator, show_title);
+    try cards_buf.appendSlice(allocator, " - ");
+    try utils.escapeHtml(cards_buf, allocator, ep_display_name);
     try cards_buf.appendSlice(allocator,
-        \\" class="play-link"></a>
+        \\"></a>
         \\            <div class="card-content">
         \\                <div class="card-top">
         \\                    <div class="icon-wrapper">

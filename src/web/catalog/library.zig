@@ -118,10 +118,11 @@ pub fn generateLibraryContentHtml(
             allocator.free(shows);
         }
 
-        for (shows) |s| {
+        for (shows, 0..) |s, idx| {
+            const prio: cards.ImagePriority = if (idx == 0) .high else if (idx < 6) .eager else .lazy;
             var poster_buf: [48]u8 = undefined;
             const resolved_poster = utils.resolveArtworkPath(&poster_buf, s.poster_path, s.has_thumb, 's', s.id);
-            try cards.appendShowCard(&cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin);
+            try cards.appendShowCard(&cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin, prio);
         }
     } else {
         var cast_names_map = metadata_db.getMoviePeopleNamesMap(database, allocator) catch null;
@@ -142,7 +143,8 @@ pub fn generateLibraryContentHtml(
             allocator.free(all_movies);
         }
 
-        for (all_movies) |m| {
+        for (all_movies, 0..) |m, idx| {
+            const prio: cards.ImagePriority = if (idx == 0) .high else if (idx < 6) .eager else .lazy;
             var progress_pct: ?f64 = null;
             for (progress_list) |item| {
                 if (item.movie_id == m.id) {
@@ -156,7 +158,7 @@ pub fn generateLibraryContentHtml(
             const cast_terms = if (cast_names_map) |*map| map.get(m.id) else null;
             var poster_buf: [48]u8 = undefined;
             const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
-            try cards.appendMovieCard(&cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, cast_terms);
+            try cards.appendMovieCard(&cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, cast_terms, prio);
         }
     }
 

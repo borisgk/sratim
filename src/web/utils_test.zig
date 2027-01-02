@@ -464,4 +464,49 @@ test "classifyWatchState and formatTimestamp" {
     try testing.expectEqualStrings("1:05:09", utils.formatTimestamp(&buf, 3909.0));
 }
 
+test "acceptsGzip and gzipCompressAlloc roundtrip" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const checkAccepts = struct {
+        fn run(a: std.mem.Allocator, raw: []const u8) !bool {
+            var in_reader = std.Io.Reader.fixed(raw);
+            var out = std.Io.Writer.Allocating.init(a);
+            defer out.deinit();
+            var srv = std.http.Server.init(&in_reader, &out.writer);
+            var req = try srv.receiveHead();
+            return utils.acceptsGzip(&req);
+        }
+    }.run;
+
+    try testing.expect(try checkAccepts(allocator, "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n"));
+    try testing.expect(try checkAccepts(allocator, "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br, GZIP;q=0.8\r\n\r\n"));
+    try testing.expect(!try checkAccepts(allocator, "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: br, gzip;q=0\r\n\r\n"));
+    try testing.expect(!try checkAccepts(allocator, "GET / HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip;q=0.000\r\n\r\n"));
+    try testing.expect(!try checkAccepts(allocator, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+    var sample_list = std.ArrayList(u8).empty;
+    defer sample_list.deinit(allocator);
+    for (0..64) |_| {
+        try sample_list.appendSlice(allocator, "body { color: #fff; background: #030308; } ");
+    }
+    const sample = sample_list.items;
+    const gz = try utils.gzipCompressAlloc(allocator, sample);
+    defer allocator.free(gz);
+    try testing.expect(gz.len >= 18);
+    try testing.expectEqual(@as(u8, 0x1f), gz[0]);
+    try testing.expectEqual(@as(u8, 0x8b), gz[1]);
+    try testing.expect(gz.len < sample.len);
+
+    var gz_in = std.Io.Reader.fixed(gz);
+    const window_buf = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window_buf);
+    const decomp = try allocator.create(std.compress.flate.Decompress);
+    defer allocator.destroy(decomp);
+    decomp.* = std.compress.flate.Decompress.init(&gz_in, .gzip, window_buf);
+    const inflated = try decomp.reader.allocRemaining(allocator, .limited(64 * 1024));
+    defer allocator.free(inflated);
+    try testing.expectEqualStrings(sample, inflated);
+}
+
 

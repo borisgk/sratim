@@ -82,7 +82,7 @@ __STATS_CSS__
             <button id="next-ep-btn" type="button" style="display: none;" title="Next Episode" aria-label="Next Episode">
                 <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
             </button>
-            <div class="time" id="time-current">0:00</div>
+            <div class="time" id="time-current">__INIT_TIME_STR__</div>
             <div class="seek-bar" id="seekbar">
                 <div class="seek-fill" id="seekfill"></div>
             </div>
@@ -98,9 +98,11 @@ __STATS_CSS__
             <button id="audiobtn" style="display: none; margin-left: 15px;" title="Audio Tracks">
                 <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>
             </button>
-            <button id="subtitlesbtn" style="display: none; margin-left: 15px;" title="Subtitles">
-                <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20">
-                    <path d="M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H7.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H6c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h4c.55 0 1 .45 1 1v1zm8 0h-3.5v-.5h-2v3h2V13H19v1c0 .55-.45 1-1 1h-4c-.55 0-1-.45-1-1v-4c0-.55 1 .45 1 1v1z"/>
+            <button id="subtitlesbtn" type="button" style="display: none; margin-left: 15px;" title="Subtitles" aria-label="Subtitles">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
+                    <rect x="2.5" y="4.5" width="19" height="15" rx="2.5"></rect>
+                    <path d="M10.5 10.2a2.5 2.5 0 1 0 0 3.6"></path>
+                    <path d="M17.74 10.2a2.5 2.5 0 1 0 0 3.6"></path>
                 </svg>
             </button>
             <button id="castbtn" title="Cast to TV">

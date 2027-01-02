@@ -434,7 +434,7 @@ fn renderDirectedSection(
                         }
                         var poster_buf: [48]u8 = undefined;
                         const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
-                        try cards.appendMovieCard(&directed_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null);
+                        try cards.appendMovieCard(&directed_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null, .lazy);
                     }
                 }
             }
@@ -493,7 +493,7 @@ fn renderLibrarySection(
                         }
                         var poster_buf: [48]u8 = undefined;
                         const resolved_poster = utils.resolveArtworkPath(&poster_buf, m.poster_path, m.has_thumb, 'm', m.id);
-                        try cards.appendMovieCard(&library_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null);
+                        try cards.appendMovieCard(&library_cards_buf, allocator, m.id, m.file_path, m.clean_name, m.title, resolved_poster, m.tmdb_id, progress_pct, is_admin, null, .lazy);
                     }
                 }
             }
@@ -517,7 +517,7 @@ fn renderLibrarySection(
         }
         var poster_buf: [48]u8 = undefined;
         const resolved_poster = utils.resolveArtworkPath(&poster_buf, s.poster_path, s.has_thumb, 's', s.id);
-        try cards.appendShowCard(&library_cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin);
+        try cards.appendShowCard(&library_cards_buf, allocator, s.id, s.title, resolved_poster, s.tmdb_id, is_admin, .lazy);
     }
 
     const total_library_items = library_movie_ids.count() + person_shows.len;
@@ -576,15 +576,18 @@ fn renderFilmographySection(
             const safe_poster = try utils.escapeHtmlAlloc(allocator, item.poster_path.?);
             defer allocator.free(safe_poster);
             const poster_html = try std.fmt.allocPrint(allocator,
-                \\                <img class="poster-img" loading="lazy" alt="poster" src="https://image.tmdb.org/t/p/w342{s}" onerror="this.style.display='none';this.parentElement.classList.remove('has-poster');">
+                \\                <img class="poster-img" width="342" height="513" loading="lazy" decoding="async" alt="" src="https://image.tmdb.org/t/p/w342{s}" onerror="this.style.display='none';this.parentElement.classList.remove('has-poster');">
                 \\
             , .{safe_poster});
             defer allocator.free(poster_html);
             try filmo_cards_buf.appendSlice(allocator, poster_html);
         }
 
+        const safe_item_title = try utils.escapeHtmlAlloc(allocator, item.title);
+        defer allocator.free(safe_item_title);
+
         const ext_link = try std.fmt.allocPrint(allocator,
-            \\                <a href="https://www.themoviedb.org/movie/{d}" target="_blank" rel="noopener noreferrer" class="play-link" title="View on TMDB"></a>
+            \\                <a href="https://www.themoviedb.org/movie/{d}" target="_blank" rel="noopener noreferrer" class="play-link" title="View on TMDB" aria-label="View {s} on TMDB"></a>
             \\                <div class="card-content">
             \\                    <div class="card-top">
             \\                        <div class="icon-wrapper">
@@ -603,7 +606,7 @@ fn renderFilmographySection(
             \\                    </div>
             \\                </div>
             \\
-        , .{item.id});
+        , .{ item.id, safe_item_title });
         defer allocator.free(ext_link);
         try filmo_cards_buf.appendSlice(allocator, ext_link);
 

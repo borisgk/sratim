@@ -611,3 +611,75 @@ pub fn formatTimestamp(buf: []u8, seconds: f64) []const u8 {
     return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ mins, secs }) catch "0:00";
 }
 
+/// Returns true if the request advertises `gzip` in `Accept-Encoding` with non-zero quality.
+pub fn acceptsGzip(request: *std.http.Server.Request) bool {
+    var it = request.iterateHeaders();
+    while (it.next()) |hdr| {
+        if (!std.ascii.eqlIgnoreCase(hdr.name, "accept-encoding")) continue;
+        var enc_it = std.mem.splitScalar(u8, hdr.value, ',');
+        while (enc_it.next()) |entry| {
+            const trimmed = std.mem.trim(u8, entry, " \t");
+            if (trimmed.len == 0) continue;
+            var param_it = std.mem.splitScalar(u8, trimmed, ';');
+            const name = std.mem.trim(u8, param_it.next() orelse "", " \t");
+            if (!std.ascii.eqlIgnoreCase(name, "gzip")) continue;
+            var allowed = true;
+            while (param_it.next()) |param| {
+                const p = std.mem.trim(u8, param, " \t");
+                if (p.len >= 2 and (p[0] == 'q' or p[0] == 'Q') and p[1] == '=') {
+                    const q_val = std.fmt.parseFloat(f32, std.mem.trim(u8, p[2..], " \t")) catch 1.0;
+                    if (q_val <= 0.0) allowed = false;
+                }
+            }
+            if (allowed) return true;
+        }
+    }
+    return false;
+}
+
+/// Compresses `input` into a newly allocated gzip byte slice using heap-allocated flate state.
+pub fn gzipCompressAlloc(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
+    var out = try std.Io.Writer.Allocating.initCapacity(allocator, @max(64, input.len / 4));
+    errdefer out.deinit();
+
+    const window_buf = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window_buf);
+
+    const comp = try allocator.create(std.compress.flate.Compress);
+    defer allocator.destroy(comp);
+
+    comp.* = try std.compress.flate.Compress.init(&out.writer, window_buf, .gzip, .default);
+    try comp.writer.writeAll(input);
+    try comp.finish();
+
+    return out.toOwnedSlice();
+}
+
+/// Responds with HTML content, transparently gzip-compressing payloads >= 1 KB when accepted.
+pub fn respondHtml(request: *std.http.Server.Request, allocator: std.mem.Allocator, html: []const u8) !void {
+    if (html.len >= 1024 and acceptsGzip(request)) {
+        if (gzipCompressAlloc(allocator, html)) |gz| {
+            defer allocator.free(gz);
+            if (gz.len < html.len) {
+                try request.respond(gz, .{
+                    .status = .ok,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "text/html; charset=utf-8" },
+                        .{ .name = "content-encoding", .value = "gzip" },
+                        .{ .name = "Vary", .value = "Accept-Encoding" },
+                    },
+                });
+                return;
+            }
+        } else |_| {}
+    }
+
+    try request.respond(html, .{
+        .status = .ok,
+        .extra_headers = &.{
+            .{ .name = "content-type", .value = "text/html; charset=utf-8" },
+            .{ .name = "Vary", .value = "Accept-Encoding" },
+        },
+    });
+}
+

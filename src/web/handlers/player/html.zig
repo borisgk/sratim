@@ -223,14 +223,9 @@ fn generatePlayerHtml(
     play_token: []const u8,
     next_episode_json: []const u8,
 ) ![]u8 {
-    const safe_dur_sec: u32 = if (std.math.isFinite(duration) and duration > 0.0)
-        @intFromFloat(@min(duration, @as(f64, @floatFromInt(std.math.maxInt(u32)))))
-    else
-        0;
-    const min = safe_dur_sec / 60;
-    const sec = safe_dur_sec % 60;
-    const time_str = try std.fmt.allocPrint(allocator, "{d}:{d:0>2}", .{ min, sec });
-    defer allocator.free(time_str);
+    var time_buf: [24]u8 = undefined;
+    const time_str = formatPlayerDuration(&time_buf, duration);
+    const init_time_str: []const u8 = if (std.math.isFinite(duration) and duration >= 3600.0) "00:00:00" else "0:00";
 
     var title_escaped: std.ArrayList(u8) = .empty;
     defer title_escaped.deinit(allocator);
@@ -279,11 +274,38 @@ fn generatePlayerHtml(
         .SUBTITLES_JS = subtitles_js,
         .PLAYER_JS = rendered_js,
         .STATS_JS = rendered_stats_js,
+        .INIT_TIME_STR = init_time_str,
         .TIME_STR = time_str,
         .MEDIA_TITLE = title_html.items,
         .RETURN_URL = return_url_html,
         .CSRF_TOKEN = csrf_token,
     });
+}
+
+pub fn formatPlayerDuration(buf: []u8, duration: f64) []const u8 {
+    const safe_dur_sec: u32 = if (std.math.isFinite(duration) and duration > 0.0)
+        @intFromFloat(@min(duration, @as(f64, @floatFromInt(std.math.maxInt(u32)))))
+    else
+        0;
+    const hours = safe_dur_sec / 3600;
+    const mins = (safe_dur_sec % 3600) / 60;
+    const secs = safe_dur_sec % 60;
+    if (hours > 0) {
+        return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ hours, mins, secs }) catch "00:00:00";
+    }
+    return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ mins, secs }) catch "0:00";
+}
+
+test "formatPlayerDuration uses HH:MM:SS for >= 1 hour and M:SS under 1 hour" {
+    var buf: [24]u8 = undefined;
+    try std.testing.expectEqualStrings("0:00", formatPlayerDuration(&buf, 0.0));
+    try std.testing.expectEqualStrings("0:00", formatPlayerDuration(&buf, -12.0));
+    try std.testing.expectEqualStrings("0:00", formatPlayerDuration(&buf, std.math.nan(f64)));
+    try std.testing.expectEqualStrings("1:05", formatPlayerDuration(&buf, 65.9));
+    try std.testing.expectEqualStrings("59:12", formatPlayerDuration(&buf, 3552.0));
+    try std.testing.expectEqualStrings("01:00:00", formatPlayerDuration(&buf, 3600.0));
+    try std.testing.expectEqualStrings("01:05:09", formatPlayerDuration(&buf, 3909.0));
+    try std.testing.expectEqualStrings("02:00:05", formatPlayerDuration(&buf, 7205.0));
 }
 
 pub fn formatEpisodeReturnUrl(

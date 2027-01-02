@@ -27,12 +27,7 @@ pub fn route(
             return true;
         };
 
-        try request.respond(html_content, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "text/html; charset=utf-8" },
-            },
-        });
+        try utils.respondHtml(request, allocator, html_content);
         return true;
     }
 
@@ -53,12 +48,7 @@ pub fn route(
         };
 
         if (html_content_opt) |html_content| {
-            try request.respond(html_content, .{
-                .status = .ok,
-                .extra_headers = &.{
-                    .{ .name = "content-type", .value = "text/html; charset=utf-8" },
-                },
-            });
+            try utils.respondHtml(request, allocator, html_content);
         } else {
             try request.respond("Library not found", .{ .status = .not_found });
         }
@@ -81,12 +71,7 @@ pub fn route(
             return true;
         };
 
-        try request.respond(html_content, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "text/html; charset=utf-8" },
-            },
-        });
+        try utils.respondHtml(request, allocator, html_content);
         return true;
     }
 
@@ -119,12 +104,7 @@ pub fn route(
             return true;
         };
 
-        try request.respond(html_content, .{
-            .status = .ok,
-            .extra_headers = &.{
-                .{ .name = "content-type", .value = "text/html; charset=utf-8" },
-            },
-        });
+        try utils.respondHtml(request, allocator, html_content);
         return true;
     }
 

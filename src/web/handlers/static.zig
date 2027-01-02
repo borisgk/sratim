@@ -23,9 +23,28 @@ pub const font_rubik_latin_ext = @embedFile("../fonts/rubik-latin-ext.woff2");
 pub const font_rubik_hebrew = @embedFile("../fonts/rubik-hebrew.woff2");
 pub const font_rubik_cyrillic = @embedFile("../fonts/rubik-cyrillic.woff2");
 pub const font_rubik_cyrillic_ext = @embedFile("../fonts/rubik-cyrillic-ext.woff2");
-pub const bg_movies = @embedFile("../assets/movies.png");
-pub const bg_shows = @embedFile("../assets/shows.png");
-pub const bg_other = @embedFile("../assets/other.png");
+pub const bg_movies = @embedFile("../assets/movies.webp");
+pub const bg_shows = @embedFile("../assets/shows.webp");
+pub const bg_other = @embedFile("../assets/other.webp");
+
+var css_gzip_mutex: std.atomic.Mutex = .unlocked;
+var cached_css_gzip: ?[]const u8 = null;
+
+fn getGzipGlobalCss() ?[]const u8 {
+    while (!css_gzip_mutex.tryLock()) {
+        std.atomic.spinLoopHint();
+    }
+    defer css_gzip_mutex.unlock();
+
+    if (cached_css_gzip) |gz| return gz;
+    const gz = utils.gzipCompressAlloc(std.heap.page_allocator, global_css) catch return null;
+    if (gz.len >= global_css.len) {
+        std.heap.page_allocator.free(gz);
+        return null;
+    }
+    cached_css_gzip = gz;
+    return gz;
+}
 
 /// Checks if the request target matches a known public static asset route.
 /// If matched, serves the static asset and returns `true`. Otherwise returns `false`.
@@ -34,10 +53,25 @@ pub fn serveStaticAsset(request: *std.http.Server.Request) !bool {
 
     // Route: Stylesheet
     if (std.mem.startsWith(u8, target, "/style.css")) {
+        if (utils.acceptsGzip(request)) {
+            if (getGzipGlobalCss()) |gz| {
+                try request.respond(gz, .{
+                    .status = .ok,
+                    .extra_headers = &.{
+                        .{ .name = "content-type", .value = "text/css; charset=utf-8" },
+                        .{ .name = "content-encoding", .value = "gzip" },
+                        .{ .name = "Vary", .value = "Accept-Encoding" },
+                        .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
+                    },
+                });
+                return true;
+            }
+        }
         try request.respond(global_css, .{
             .status = .ok,
             .extra_headers = &.{
                 .{ .name = "content-type", .value = "text/css; charset=utf-8" },
+                .{ .name = "Vary", .value = "Accept-Encoding" },
                 .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
             },
         });
@@ -78,33 +112,33 @@ pub fn serveStaticAsset(request: *std.http.Server.Request) !bool {
     }
 
     // Route: Asset images
-    if (std.mem.startsWith(u8, target, "/assets/movies.png")) {
+    if (std.mem.startsWith(u8, target, "/assets/movies.webp")) {
         try request.respond(bg_movies, .{
             .status = .ok,
             .extra_headers = &.{
-                .{ .name = "content-type", .value = "image/png" },
+                .{ .name = "content-type", .value = "image/webp" },
                 .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
             },
         });
         return true;
     }
 
-    if (std.mem.startsWith(u8, target, "/assets/shows.png")) {
+    if (std.mem.startsWith(u8, target, "/assets/shows.webp")) {
         try request.respond(bg_shows, .{
             .status = .ok,
             .extra_headers = &.{
-                .{ .name = "content-type", .value = "image/png" },
+                .{ .name = "content-type", .value = "image/webp" },
                 .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
             },
         });
         return true;
     }
 
-    if (std.mem.startsWith(u8, target, "/assets/other.png")) {
+    if (std.mem.startsWith(u8, target, "/assets/other.webp")) {
         try request.respond(bg_other, .{
             .status = .ok,
             .extra_headers = &.{
-                .{ .name = "content-type", .value = "image/png" },
+                .{ .name = "content-type", .value = "image/webp" },
                 .{ .name = "Cache-Control", .value = "public, max-age=31536000, immutable" },
             },
         });
@@ -256,6 +290,67 @@ test "serveStaticAsset serves cache-busted /style.css?v=<hash> with immutable CS
 
     try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
     try std.testing.expect(std.mem.indexOf(u8, head, "content-type: text/css; charset=utf-8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, head, "Vary: Accept-Encoding") != null);
     try std.testing.expect(std.mem.indexOf(u8, head, "Cache-Control: public, max-age=31536000, immutable") != null);
     try std.testing.expectEqualStrings(global_css, body);
+}
+
+test "serveStaticAsset serves gzipped /style.css and WebP assets" {
+    const allocator = std.testing.allocator;
+
+    // Gzipped stylesheet
+    {
+        const raw_req = try std.fmt.allocPrint(allocator, "GET {s} HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip, deflate, br\r\n\r\n", .{style_css_url});
+        defer allocator.free(raw_req);
+
+        var in_reader = std.Io.Reader.fixed(raw_req);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expect(try serveStaticAsset(&req));
+
+        const resp = out.written();
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-type: text/css; charset=utf-8") != null);
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-encoding: gzip") != null);
+        try std.testing.expect(std.mem.indexOf(u8, head, "Vary: Accept-Encoding") != null);
+        try std.testing.expect(body.len < global_css.len);
+
+        var gz_in = std.Io.Reader.fixed(body);
+        const window_buf = try allocator.alloc(u8, std.compress.flate.max_window_len);
+        defer allocator.free(window_buf);
+        const decomp = try allocator.create(std.compress.flate.Decompress);
+        defer allocator.destroy(decomp);
+        decomp.* = std.compress.flate.Decompress.init(&gz_in, .gzip, window_buf);
+        const inflated = try decomp.reader.allocRemaining(allocator, .limited(1024 * 1024));
+        defer allocator.free(inflated);
+        try std.testing.expectEqualStrings(global_css, inflated);
+    }
+
+    // WebP background asset
+    {
+        const raw_req = "GET /assets/movies.webp HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        var in_reader = std.Io.Reader.fixed(raw_req);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try std.testing.expect(try serveStaticAsset(&req));
+
+        const resp = out.written();
+        const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+        const head = resp[0..sep];
+        const body = resp[sep + 4 ..];
+
+        try std.testing.expect(std.mem.startsWith(u8, head, "HTTP/1.1 200 OK\r\n"));
+        try std.testing.expect(std.mem.indexOf(u8, head, "content-type: image/webp") != null);
+        try std.testing.expectEqualStrings(bg_movies, body);
+    }
 }

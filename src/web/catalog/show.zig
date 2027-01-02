@@ -3,6 +3,7 @@ const db_mod = @import("../../db/db.zig");
 const logging_mod = @import("../../db/logging.zig");
 const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
+const cards = @import("cards.zig");
 const build_options = @import("build_options");
 
 const static_handler = @import("../handlers/static.zig");
@@ -189,6 +190,7 @@ pub fn renderShowPage(
     defer seasons_buf.deinit(allocator);
 
     var current_season: ?i32 = null;
+    var active_ep_idx: usize = 0;
 
     for (episodes) |ep| {
         if (!ep.is_present) continue;
@@ -250,13 +252,22 @@ pub fn renderShowPage(
         }
 
         if (ep_still_path_opt != null and ep_still_path_opt.?.len > 0) {
-            try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" loading=\"lazy\" alt=\"still\" src=\"");
+            const ep_prio: cards.ImagePriority = if (season == default_season) blk: {
+                const p: cards.ImagePriority = if (active_ep_idx == 0) .high else if (active_ep_idx < 3) .eager else .lazy;
+                active_ep_idx += 1;
+                break :blk p;
+            } else .lazy;
+            try seasons_buf.appendSlice(allocator, "            <img class=\"poster-img\" width=\"300\" height=\"169\" ");
+            try cards.appendImgLoadingAttrs(&seasons_buf, allocator, ep_prio);
+            try seasons_buf.appendSlice(allocator, " alt=\"\" src=\"");
             try utils.appendArtworkSrc(&seasons_buf, allocator, "/images/stills/w300", ep_still_path_opt.?);
             try seasons_buf.appendSlice(allocator, "\">\n");
         }
 
+        const safe_ep_label = try utils.escapeHtmlAlloc(allocator, display_title);
+        defer allocator.free(safe_ep_label);
         const card_inner_top = try std.fmt.allocPrint(allocator,
-            \\            <a href="/player?episode_id={d}" class="play-link"></a>
+            \\            <a href="/player?episode_id={d}" class="play-link" aria-label="{s}"></a>
             \\            <div class="card-content">
             \\                <div class="card-top">
             \\                    <div class="icon-wrapper">
@@ -268,7 +279,7 @@ pub fn renderShowPage(
             \\                </div>
             \\            </div>
             \\
-        , .{ep_id});
+        , .{ ep_id, safe_ep_label });
         defer allocator.free(card_inner_top);
         try seasons_buf.appendSlice(allocator, card_inner_top);
 
