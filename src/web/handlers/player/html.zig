@@ -87,13 +87,20 @@ pub fn handlePlayer(
     try sub_json_out.appendSlice(allocator, "]");
 
     const start_opt = utils.parseQueryFloat(target, "start");
-    var resume_pos = if (start_opt) |s| s else if (movie_id != null)
-        logging_mod.getPlaybackProgress(database, username, movie_id.?) catch 0.0
-    else
-        logging_mod.getEpisodePlaybackProgress(database, username, episode_id.?) catch 0.0;
-
-    if (resume_pos < 0.0 or (media_info.duration > 0.0 and (resume_pos >= media_info.duration - 3.0 or resume_pos >= media_info.duration * 0.95))) {
-        resume_pos = 0.0;
+    var resume_pos: f64 = 0.0;
+    if (start_opt) |s| {
+        resume_pos = s;
+        if (!std.math.isFinite(resume_pos) or resume_pos < 0.0 or (media_info.duration > 0.0 and (resume_pos >= media_info.duration - utils.WATCHED_END_MARGIN_SECS or resume_pos >= media_info.duration * utils.WATCHED_RATIO))) {
+            resume_pos = 0.0;
+        }
+    } else {
+        const saved_pos = if (movie_id != null)
+            logging_mod.getPlaybackProgress(database, username, movie_id.?) catch 0.0
+        else
+            logging_mod.getEpisodePlaybackProgress(database, username, episode_id.?) catch 0.0;
+        if (utils.classifyWatchState(saved_pos, media_info.duration) == .in_progress) {
+            resume_pos = saved_pos;
+        }
     }
 
     const media_query = if (movie_id != null)

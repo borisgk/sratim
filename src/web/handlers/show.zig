@@ -36,8 +36,6 @@ pub fn handleShow(
     csrf_token: []const u8,
     show_id: i64,
 ) !void {
-    _ = username;
-
     const cat = database.catalog orelse {
         try request.respond("Catalog not configured", .{ .status = .internal_server_error });
         return;
@@ -123,11 +121,16 @@ pub fn handleShow(
         mut.deinit(allocator);
     };
 
+    const ep_progress_opt = logging_mod.getEpisodeProgressForUser(database, allocator, username) catch null;
+    defer if (ep_progress_opt) |pl| allocator.free(pl);
+    const ep_progress = ep_progress_opt orelse &[_]logging_mod.EpisodeProgressInfo{};
+
     const html = try catalog_show.renderShowPage(
         allocator,
         show,
         credits,
         episodes,
+        ep_progress,
         lib_opt,
         cat,
         is_admin,

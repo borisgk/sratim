@@ -438,4 +438,30 @@ test "parseLocalThumbFilename, resolveArtworkPath, and appendArtworkSrc" {
     try testing.expectEqualStrings("/images/posters/w185/local_m_7_v7.jpg", src_buf.items);
 }
 
+test "classifyWatchState and formatTimestamp" {
+    const testing = std.testing;
+
+    try testing.expectEqual(utils.WatchState.unwatched, utils.classifyWatchState(0.0, 1800.0));
+    try testing.expectEqual(utils.WatchState.unwatched, utils.classifyWatchState(5.0, 1800.0));
+    try testing.expectEqual(utils.WatchState.unwatched, utils.classifyWatchState(10.0, 1800.0));
+    try testing.expectEqual(utils.WatchState.unwatched, utils.classifyWatchState(-1.0, 1800.0));
+    try testing.expectEqual(utils.WatchState.unwatched, utils.classifyWatchState(std.math.nan(f64), 1800.0));
+
+    try testing.expectEqual(utils.WatchState.in_progress, utils.classifyWatchState(10.1, 1000.0));
+    try testing.expectEqual(utils.WatchState.in_progress, utils.classifyWatchState(500.0, 0.0));
+    try testing.expectEqual(utils.WatchState.in_progress, utils.classifyWatchState(949.9, 1000.0));
+
+    try testing.expectEqual(utils.WatchState.watched, utils.classifyWatchState(950.0, 1000.0));
+    try testing.expectEqual(utils.WatchState.watched, utils.classifyWatchState(1000.0, 1000.0));
+    try testing.expectEqual(utils.WatchState.watched, utils.classifyWatchState(58.0, 60.0));
+
+    var buf: [24]u8 = undefined;
+    try testing.expectEqualStrings("0:00", utils.formatTimestamp(&buf, 0.0));
+    try testing.expectEqualStrings("0:00", utils.formatTimestamp(&buf, -5.0));
+    try testing.expectEqualStrings("0:00", utils.formatTimestamp(&buf, std.math.nan(f64)));
+    try testing.expectEqualStrings("1:05", utils.formatTimestamp(&buf, 65.9));
+    try testing.expectEqualStrings("14:32", utils.formatTimestamp(&buf, 872.4));
+    try testing.expectEqualStrings("1:05:09", utils.formatTimestamp(&buf, 3909.0));
+}
+
 

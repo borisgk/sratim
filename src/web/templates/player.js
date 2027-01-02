@@ -25,6 +25,10 @@
         const btnSubtitles = document.getElementById('subtitlesbtn');
         const subtitlesMenu = document.getElementById('subtitles-menu');
         const subtitleOverlay = document.getElementById('subtitle-overlay');
+        const resumeToast = document.getElementById('resume-toast');
+        const resumeToastText = document.getElementById('resume-toast-text');
+        const resumeStartOverBtn = document.getElementById('resume-start-over-btn');
+        const resumeToastDismiss = document.getElementById('resume-toast-dismiss');
 
         const DURATION = __DURATION__;
         const MEDIA_QUERY = '__MEDIA_QUERY__';
@@ -86,6 +90,86 @@
             const s = Math.floor(seconds % 60);
             return m + ':' + (s < 10 ? '0' : '') + s;
         }
+
+        function formatResumeTime(seconds) {
+            const total = Math.max(0, Math.floor(seconds));
+            const h = Math.floor(total / 3600);
+            const m = Math.floor((total % 3600) / 60);
+            const s = total % 60;
+            if (h > 0) {
+                return h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+            }
+            return m + ':' + (s < 10 ? '0' : '') + s;
+        }
+
+        const ResumeToast = {
+            hideTimer: null,
+            show(position) {
+                if (!resumeToast || !resumeToastText || !(position > 0)) return;
+                resumeToastText.textContent = 'Resumed at ' + formatResumeTime(position);
+                resumeToast.classList.remove('hidden');
+                this.scheduleHide(8000);
+            },
+            scheduleHide(delayMs) {
+                if (this.hideTimer) clearTimeout(this.hideTimer);
+                this.hideTimer = setTimeout(() => this.hide(), delayMs);
+            },
+            pauseHide() {
+                if (this.hideTimer) {
+                    clearTimeout(this.hideTimer);
+                    this.hideTimer = null;
+                }
+            },
+            hide() {
+                this.pauseHide();
+                if (resumeToast) resumeToast.classList.add('hidden');
+            },
+            restartFromBeginning() {
+                this.hide();
+                pendingSeekTime = null;
+                seekfill.style.width = '0%';
+                timeCurrent.innerText = formatTime(0);
+                WatchTracker.sendEvent('seek', 0);
+
+                if (CastController.isCasting && CastController.castSession) {
+                    CastController.startCastAbsoluteTime = 0;
+                    const mediaUrl = CastController.getStreamUrl(0);
+                    const mediaInfo = new chrome.cast.media.MediaInfo(mediaUrl, 'video/mp4');
+                    mediaInfo.streamType = chrome.cast.media.StreamType.BUFFERED;
+                    mediaInfo.duration = DURATION;
+                    mediaInfo.metadata = new chrome.cast.media.GenericMediaMetadata();
+                    mediaInfo.metadata.title = MEDIA_TITLE;
+                    const request = new chrome.cast.media.LoadRequest(mediaInfo);
+                    request.currentTime = 0;
+                    CastController.castSession.loadMedia(request).catch(err => console.error('Cast restart failed:', err));
+                } else {
+                    StreamEngine.loadVideo(0);
+                }
+            },
+            init() {
+                if (!resumeToast) return;
+                resumeToast.addEventListener('mouseenter', () => this.pauseHide());
+                resumeToast.addEventListener('focusin', () => this.pauseHide());
+                resumeToast.addEventListener('mouseleave', () => {
+                    if (!resumeToast.classList.contains('hidden')) this.scheduleHide(3000);
+                });
+                resumeToast.addEventListener('focusout', () => {
+                    if (!resumeToast.classList.contains('hidden')) this.scheduleHide(3000);
+                });
+                if (resumeToastDismiss) {
+                    resumeToastDismiss.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.hide();
+                    });
+                }
+                if (resumeStartOverBtn) {
+                    resumeStartOverBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.restartFromBeginning();
+                    });
+                }
+            }
+        };
 
         // =========================================================================
         // 1. Watch Tracking & Analytics Service
@@ -900,6 +984,7 @@
             });
 
             seekbar.addEventListener('click', (e) => {
+                ResumeToast.hide();
                 const rect = seekbar.getBoundingClientRect();
                 const percentage = (e.clientX - rect.left) / rect.width;
                 const seekTo = Math.max(0, Math.floor(percentage * DURATION));
@@ -1100,6 +1185,7 @@
             playerWrapper.addEventListener('click', (e) => {
                 if (e.target.closest('#controls') ||
                     e.target.closest('#player-top-bar') ||
+                    e.target.closest('#resume-toast') ||
                     e.target.closest('#audio-menu') ||
                     e.target.closest('#subtitles-menu') ||
                     e.target.closest('#casting-overlay') ||
@@ -1113,6 +1199,7 @@
             playerWrapper.addEventListener('dblclick', (e) => {
                 if (e.target.closest('#controls') ||
                     e.target.closest('#player-top-bar') ||
+                    e.target.closest('#resume-toast') ||
                     e.target.closest('#audio-menu') ||
                     e.target.closest('#subtitles-menu')) {
                     return;
@@ -1149,6 +1236,7 @@
                     const baseTime = pendingSeekTime !== null ? pendingSeekTime : getAbsoluteTime();
                     const upper = DURATION > 0 ? DURATION : Number.MAX_SAFE_INTEGER;
                     const seekTo = Math.max(0, Math.min(upper, Math.floor(baseTime + delta)));
+                    ResumeToast.hide();
                     pendingSeekTime = seekTo;
                     seekfill.style.width = (DURATION > 0 ? Math.min(100, (seekTo / DURATION) * 100) : 0) + '%';
                     timeCurrent.innerText = formatTime(seekTo);
@@ -1197,6 +1285,7 @@
         SubtitleManager.initUI();
         AudioManager.initUI();
         CastController.init();
+        ResumeToast.init();
         initControls();
 
         // Auto-select Forced subtitle track if available
@@ -1208,3 +1297,6 @@
         }
 
         StreamEngine.loadVideo(START_POSITION);
+        if (START_POSITION > 0) {
+            ResumeToast.show(START_POSITION);
+        }

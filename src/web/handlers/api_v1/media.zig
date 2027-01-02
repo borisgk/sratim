@@ -232,13 +232,13 @@ pub fn handleGetShow(
     }
 
     // Single read-lock fetch of all episode resume positions for this user
-    var progress_map = std.AutoHashMap(i64, f64).init(allocator);
+    var progress_map = std.AutoHashMap(i64, logging_mod.EpisodeProgressInfo).init(allocator);
     defer progress_map.deinit();
     if (logging_mod.getEpisodeProgressForUser(database, allocator, session_info.username) catch null) |prog_list| {
         defer allocator.free(prog_list);
         try progress_map.ensureTotalCapacity(@intCast(prog_list.len));
         for (prog_list) |p| {
-            progress_map.putAssumeCapacity(p.episode_id, p.position);
+            progress_map.putAssumeCapacity(p.episode_id, p);
         }
     }
 
@@ -319,7 +319,14 @@ pub fn handleGetShow(
         const display_overview = ep.overview orelse "";
         var ep_still_buf: [48]u8 = undefined;
         const still_path = utils.resolveArtworkPath(&ep_still_buf, ep.still_path, ep.has_thumb, 'e', ep.id) orelse "";
-        const ep_resume_pos = progress_map.get(ep.id) orelse 0.0;
+        const prog_opt = progress_map.get(ep.id);
+        const ep_resume_pos: f64 = if (prog_opt) |p| p.position else 0.0;
+        const ep_duration_sec: f64 = if (ep.duration_sec > 0.0) ep.duration_sec else if (prog_opt) |p| p.duration else 0.0;
+        const ep_progress_pct: f64 = if (ep_duration_sec > 0.0)
+            std.math.clamp((ep_resume_pos / ep_duration_sec) * 100.0, 0.0, 100.0)
+        else
+            0.0;
+        const ep_watched = (utils.classifyWatchState(ep_resume_pos, ep_duration_sec) == .watched);
 
         try json.appendSlice(allocator, try std.fmt.bufPrint(
             &num_buf,
@@ -333,8 +340,8 @@ pub fn handleGetShow(
         try utils.escapeJsonString(&json, allocator, still_path);
         try json.appendSlice(allocator, try std.fmt.bufPrint(
             &num_buf,
-            "\",\"file_size\":{d},\"runtime\":{d},\"resume_position\":{d:.1},\"audio_tracks\":",
-            .{ ep_file_size, ep_runtime, ep_resume_pos },
+            "\",\"file_size\":{d},\"runtime\":{d},\"duration_sec\":{d:.2},\"resume_position\":{d:.1},\"progress_percent\":{d:.1},\"watched\":{s},\"audio_tracks\":",
+            .{ ep_file_size, ep_runtime, ep_duration_sec, ep_resume_pos, ep_progress_pct, if (ep_watched) "true" else "false" },
         ));
         try json.appendSlice(allocator, tracks_slice);
         try json.append(allocator, '}');

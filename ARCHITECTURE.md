@@ -116,18 +116,18 @@ The `src/db/` module exposes ergonomic, thread-safe functions that abstract `Sra
   - `browse.zig`: Media catalog browsing and video player HTML rendering.
   - `static.zig`: Splits public embedded assets (`serveStaticAsset`: CSS, favicon, fonts, and `/assets/*`) from authenticated artwork (`serveImageAsset`: `/images/{category}/{size}/{filename}`, returning `401` when unauthenticated and `private, max-age=31536000, immutable` on success) — serving cached TMDb images (with on-demand proxy fetch) and transparently intercepting locally extracted video thumbnails matching `utils.parseLocalThumbFilename` (`local_{m|e|s}_{id}_v{ver}.jpg`) from `.sratim/cache/thumbs/{m|e|s}_{id}.jpg` with zero TMDb fallback.
 - **Handlers (`src/web/handlers/`)**:
-  - `api_v1/`: External v1 JSON handlers (`auth.zig`, `library.zig`, `media.zig`) serving authentication, library items, zero-disk-I/O `GET /api/v1/show` (`audio_tracks: null` until probed, optional `?probe=1`), single-item write-through cached `GET /api/v1/movie` and `GET /api/v1/episode` (`runtime`, `duration_sec`, `resume_position`, `audio_tracks`), and the recently-watched shelf.
+  - `api_v1/`: External v1 JSON handlers (`auth.zig`, `library.zig`, `media.zig`) serving authentication, library items, zero-disk-I/O `GET /api/v1/show` (`audio_tracks: null` until probed, optional `?probe=1`, plus additive `duration_sec`, `progress_percent`, and `watched` episode fields), single-item write-through cached `GET /api/v1/movie` and `GET /api/v1/episode` (`runtime`, `duration_sec`, `resume_position`, `audio_tracks`), and the recently-watched shelf.
   - `library.zig`: Request parsing, JSON serialization, and response writing for library actions.
   - `watch.zig`: Playback event recording.
   - `admin.zig`: Admin dashboard rendering.
 - **Catalog Views (`src/web/catalog/`)**:
   - `library.zig`: Generates library view pages, including admin action controls (Rescan, Rename, Delete).
-  - `details.zig`: Movie and TV show detail views with cast, crew, and seasons.
+  - `details.zig`: Movie and TV show detail views with cast, crew, and seasons. Show episode rows render per-user progress bars, explicit **Resume** / **Play from start** (`&start=0`) actions when in progress (`> 10s` and `< 95%` / `< duration - 3s`), and **Watched** badges when completed, via shared `utils.classifyWatchState`.
   - `person.zig`: Actor/director filmography pages.
   - `cards.zig`: Reusable media card HTML generation.
 - **Templates (`src/web/templates/`)**:
   - Responsive HTML templates (`admin.html`, `library_view.html`, `movie_details.html`, `show_details.html`, `person_details.html`, `login.html`, `dashboard.html`).
-  - Web player frontend (`player.html`, `player.js`, `subtitles.js`, `player.css`, `stats.js`, `stats.css`): In-browser MSE video streaming engine, XSS-safe formatted subtitle renderer (`SubtitleRenderer` via `Document.parseHTML` with `DOMParser` fallback and strict DOM allowlist), audio track manager, Chromecast integration, and resilient back navigation supporting fullscreen exits and auto-hide controls.
+  - Web player frontend (`player.html`, `player.js`, `subtitles.js`, `player.css`, `stats.js`, `stats.css`): In-browser MSE video streaming engine, auto-hiding **Resumed at `MM:SS` · Start over** toast when resuming past `0:00`, XSS-safe formatted subtitle renderer (`SubtitleRenderer` via `Document.parseHTML` with `DOMParser` fallback and strict DOM allowlist), audio track manager, Chromecast integration, and resilient back navigation supporting fullscreen exits and auto-hide controls.
 - **Styling (`src/web/style.css`)**:
   - Unified CSS stylesheet using modern dark UI aesthetics, glassmorphism, responsive grids, and clean action buttons.
 

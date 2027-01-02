@@ -1,5 +1,8 @@
 const std = @import("std");
 const template_engine = @import("../../core/template.zig");
+const db_mod = @import("../../db/db.zig");
+const logging_mod = @import("../../db/logging.zig");
+const catalog_show = @import("../catalog/show.zig");
 
 test "show template renders season tabs and cast when provided" {
     const allocator = std.testing.allocator;
@@ -119,4 +122,74 @@ test "show template renders season tabs and cast when provided" {
         try std.testing.expect(std.mem.indexOf(u8, rendered, "Actor Name") != null);
         try std.testing.expect(std.mem.indexOf(u8, rendered, "Mini Series") != null);
     }
+}
+
+test "renderShowPage renders progress bar, resume/restart buttons, and watched badge by threshold" {
+    const allocator = std.testing.allocator;
+
+    const show = db_mod.schema.Show{
+        .id = 10,
+        .library_id = 1,
+        .path = "shows/test",
+        .title = "Test Show",
+        .is_present = true,
+    };
+
+    const episodes = [_]db_mod.schema.Episode{
+        .{ .id = 1, .show_id = 10, .file_path = "s01e01.mkv", .season = 1, .episode = 1, .title = "Unwatched Ep", .duration_sec = 1800.0, .is_present = true },
+        .{ .id = 2, .show_id = 10, .file_path = "s01e02.mkv", .season = 1, .episode = 2, .title = "Brief Open Ep", .duration_sec = 1800.0, .is_present = true },
+        .{ .id = 3, .show_id = 10, .file_path = "s01e03.mkv", .season = 1, .episode = 3, .title = "In Progress Ep", .duration_sec = 1800.0, .is_present = true },
+        .{ .id = 4, .show_id = 10, .file_path = "s01e04.mkv", .season = 1, .episode = 4, .title = "Watched Ep", .duration_sec = 1800.0, .is_present = true },
+    };
+
+    const progress = [_]logging_mod.EpisodeProgressInfo{
+        .{ .episode_id = 2, .position = 8.0, .duration = 1800.0 },
+        .{ .episode_id = 3, .position = 872.0, .duration = 1800.0 },
+        .{ .episode_id = 4, .position = 1750.0, .duration = 1800.0 },
+    };
+
+    const DummyCat = struct {
+        pub fn getPersonById(_: @This(), _: std.mem.Allocator, _: i64) !?db_mod.schema.Person {
+            return null;
+        }
+    };
+
+    const html = try catalog_show.renderShowPage(
+        allocator,
+        show,
+        &.{},
+        &episodes,
+        &progress,
+        null,
+        DummyCat{},
+        false,
+        "csrf_tok",
+    );
+    defer allocator.free(html);
+
+    // Slice per-episode HTML sections using each row's opening marker
+    const ep1_start = std.mem.indexOf(u8, html, "data-name=\"Unwatched Ep\"").?;
+    const ep2_start = std.mem.indexOf(u8, html, "data-name=\"Brief Open Ep\"").?;
+    const ep3_start = std.mem.indexOf(u8, html, "data-name=\"In Progress Ep\"").?;
+    const ep4_start = std.mem.indexOf(u8, html, "data-name=\"Watched Ep\"").?;
+
+    const ep1_chunk = html[ep1_start..ep2_start];
+    const ep2_chunk = html[ep2_start..ep3_start];
+    const ep3_chunk = html[ep3_start..ep4_start];
+    const ep4_chunk = html[ep4_start..];
+
+    try std.testing.expect(std.mem.indexOf(u8, ep1_chunk, "episode-actions") == null);
+    try std.testing.expect(std.mem.indexOf(u8, ep1_chunk, "episode-watched-badge") == null);
+    try std.testing.expect(std.mem.indexOf(u8, ep2_chunk, "episode-actions") == null);
+    try std.testing.expect(std.mem.indexOf(u8, ep2_chunk, "episode-watched-badge") == null);
+    try std.testing.expect(std.mem.indexOf(u8, ep2_chunk, "card-progress") == null);
+
+    try std.testing.expect(std.mem.indexOf(u8, ep3_chunk, "card-progress") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ep3_chunk, "Resume 14:32") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ep3_chunk, "/player?episode_id=3&amp;start=0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ep3_chunk, "Play from start") != null);
+
+    try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "episode-watched-badge") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "Watched") != null);
+    try std.testing.expect(std.mem.indexOf(u8, ep4_chunk, "episode-actions") == null);
 }

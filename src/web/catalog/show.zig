@@ -1,5 +1,6 @@
 const std = @import("std");
 const db_mod = @import("../../db/db.zig");
+const logging_mod = @import("../../db/logging.zig");
 const template_engine = @import("../../core/template.zig");
 const utils = @import("../utils.zig");
 const build_options = @import("build_options");
@@ -71,11 +72,20 @@ pub fn renderShowPage(
     show: db_mod.schema.Show,
     credits: []const db_mod.schema.ShowCredit,
     episodes: []const db_mod.schema.Episode,
+    episode_progress: []const logging_mod.EpisodeProgressInfo,
     lib_opt: ?db_mod.schema.Library,
     cat: anytype,
     is_admin: bool,
     csrf_token: []const u8,
 ) ![]u8 {
+    var progress_map = std.AutoHashMap(i64, logging_mod.EpisodeProgressInfo).init(allocator);
+    defer progress_map.deinit();
+    if (episode_progress.len > 0) {
+        try progress_map.ensureTotalCapacity(@intCast(episode_progress.len));
+        for (episode_progress) |p| {
+            progress_map.putAssumeCapacity(p.episode_id, p);
+        }
+    }
     var cast_count: usize = 0;
     for (credits) |c| {
         if (c.is_cast) cast_count += 1;
@@ -209,6 +219,11 @@ pub fn renderShowPage(
         const display_title = if (ep_title_opt) |t| t else basename;
         const display_overview = if (ep_overview_opt) |o| o else "No description available.";
 
+        const prog_opt = progress_map.get(ep.id);
+        const saved_pos: f64 = if (prog_opt) |p| p.position else 0.0;
+        const eff_dur: f64 = if (prog_opt) |p| (if (p.duration > 0.0) p.duration else ep.duration_sec) else ep.duration_sec;
+        const watch_state = utils.classifyWatchState(saved_pos, eff_dur);
+
         try seasons_buf.appendSlice(allocator, "    <div class=\"episode-row\" data-name=\"");
         try utils.escapeHtml(&seasons_buf, allocator, display_title);
         try seasons_buf.appendSlice(allocator, "\">\n");
@@ -225,7 +240,7 @@ pub fn renderShowPage(
             try seasons_buf.appendSlice(allocator, "\">\n");
         }
 
-        const dropdown_content = try std.fmt.allocPrint(allocator,
+        const card_inner_top = try std.fmt.allocPrint(allocator,
             \\            <a href="/player?episode_id={d}" class="play-link"></a>
             \\            <div class="card-content">
             \\                <div class="card-top">
@@ -237,13 +252,21 @@ pub fn renderShowPage(
             \\                    </div>
             \\                </div>
             \\            </div>
-            \\        </div>
-            \\        <div class="episode-info">
-            \\            <h3 class="episode-title" title="
+            \\
         , .{ep_id});
-        defer allocator.free(dropdown_content);
-        try seasons_buf.appendSlice(allocator, dropdown_content);
+        defer allocator.free(card_inner_top);
+        try seasons_buf.appendSlice(allocator, card_inner_top);
 
+        if (watch_state == .in_progress and eff_dur > 0.0) {
+            const pct = std.math.clamp((saved_pos / eff_dur) * 100.0, 1.0, 95.0);
+            var pct_buf: [32]u8 = undefined;
+            const pct_str = std.fmt.bufPrint(&pct_buf, "{d:.1}", .{pct}) catch "1.0";
+            try seasons_buf.appendSlice(allocator, "            <div class=\"card-progress\"><div class=\"progress-fill\" style=\"width: ");
+            try seasons_buf.appendSlice(allocator, pct_str);
+            try seasons_buf.appendSlice(allocator, "%;\"></div></div>\n");
+        }
+
+        try seasons_buf.appendSlice(allocator, "        </div>\n        <div class=\"episode-info\">\n            <div class=\"episode-title-row\">\n                <h3 class=\"episode-title\" title=\"");
         try utils.escapeHtml(&seasons_buf, allocator, display_title);
         try seasons_buf.appendSlice(allocator, "\">");
         try seasons_buf.appendSlice(allocator, ep_num);
@@ -251,9 +274,38 @@ pub fn renderShowPage(
         try utils.escapeHtml(&seasons_buf, allocator, display_title);
         try seasons_buf.appendSlice(allocator, "</h3>\n");
 
-        try seasons_buf.appendSlice(allocator, "            <p class=\"episode-overview\">");
+        if (watch_state == .watched) {
+            try seasons_buf.appendSlice(allocator,
+                \\                <span class="episode-watched-badge" title="Watched"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" width="12" height="12"><polyline points="20 6 9 17 4 12"></polyline></svg>Watched</span>
+                \\
+            );
+        }
+
+        try seasons_buf.appendSlice(allocator, "            </div>\n            <p class=\"episode-overview\">");
         try utils.escapeHtml(&seasons_buf, allocator, display_overview);
-        try seasons_buf.appendSlice(allocator, "</p>\n        </div>\n    </div>\n");
+        try seasons_buf.appendSlice(allocator, "</p>\n");
+
+        if (watch_state == .in_progress) {
+            var ts_buf: [24]u8 = undefined;
+            const ts_str = utils.formatTimestamp(&ts_buf, saved_pos);
+            const actions_html = try std.fmt.allocPrint(allocator,
+                \\            <div class="episode-actions">
+                \\                <a href="/player?episode_id={d}" class="episode-action-btn episode-resume-btn">
+                \\                    <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M8 5v14l11-7z"/></svg>
+                \\                    Resume {s}
+                \\                </a>
+                \\                <a href="/player?episode_id={d}&amp;start=0" class="episode-action-btn episode-restart-btn">
+                \\                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                \\                    Play from start
+                \\                </a>
+                \\            </div>
+                \\
+            , .{ ep_id, ts_str, ep_id });
+            defer allocator.free(actions_html);
+            try seasons_buf.appendSlice(allocator, actions_html);
+        }
+
+        try seasons_buf.appendSlice(allocator, "        </div>\n    </div>\n");
     }
 
     if (current_season != null) {

@@ -570,3 +570,44 @@ pub fn appendArtworkSrc(
     try escapeHtml(out, allocator, artwork_path);
 }
 
+pub const RESUME_MIN_SECS: f64 = 10.0;
+pub const WATCHED_RATIO: f64 = 0.95;
+pub const WATCHED_END_MARGIN_SECS: f64 = 3.0;
+
+pub const WatchState = enum {
+    unwatched,
+    in_progress,
+    watched,
+};
+
+/// Classifies a user's playback progress for a movie or episode consistently across
+/// Continue Watching, the TV show view, API v1, and player auto-resume.
+pub fn classifyWatchState(position: f64, duration: f64) WatchState {
+    if (!std.math.isFinite(position) or position <= RESUME_MIN_SECS) {
+        return .unwatched;
+    }
+    if (std.math.isFinite(duration) and duration > 0.0 and
+        (position >= duration * WATCHED_RATIO or position >= duration - WATCHED_END_MARGIN_SECS))
+    {
+        return .watched;
+    }
+    return .in_progress;
+}
+
+/// Formats a playback position in seconds as `M:SS` (or `H:MM:SS` for >= 1 hour).
+pub fn formatTimestamp(buf: []u8, seconds: f64) []const u8 {
+    if (!std.math.isFinite(seconds) or seconds <= 0.0) {
+        return std.fmt.bufPrint(buf, "0:00", .{}) catch "0:00";
+    }
+    const max_secs: f64 = @floatFromInt(std.math.maxInt(u64));
+    const clamped = @min(@floor(seconds), max_secs);
+    const total_secs: u64 = @intFromFloat(clamped);
+    const hours = total_secs / 3600;
+    const mins = (total_secs % 3600) / 60;
+    const secs = total_secs % 60;
+    if (hours > 0) {
+        return std.fmt.bufPrint(buf, "{d}:{d:0>2}:{d:0>2}", .{ hours, mins, secs }) catch "0:00";
+    }
+    return std.fmt.bufPrint(buf, "{d}:{d:0>2}", .{ mins, secs }) catch "0:00";
+}
+

@@ -324,6 +324,63 @@
             user-select: none;
             letter-spacing: 0.01em;
         }
+        .resume-toast {
+            position: absolute;
+            top: 74px;
+            left: 24px;
+            z-index: 36;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 10px 8px 14px;
+            border-radius: 999px;
+            background: rgba(18, 18, 24, 0.88);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+            font-size: 0.88rem;
+            color: #e5e7eb;
+            transition: opacity 0.25s ease, transform 0.25s ease;
+        }
+        .resume-toast-text {
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .resume-toast-btn {
+            width: auto;
+            height: auto;
+            border-radius: 999px;
+            padding: 5px 12px;
+            font-size: 0.82rem;
+            font-weight: 600;
+            background: rgba(99, 102, 241, 0.35);
+            border: 1px solid rgba(165, 180, 252, 0.45);
+            color: #ffffff;
+            white-space: nowrap;
+        }
+        .resume-toast-btn:hover {
+            background: rgba(99, 102, 241, 0.55);
+            border-color: rgba(199, 210, 254, 0.7);
+            transform: none;
+        }
+        .resume-toast-dismiss {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: transparent;
+            border: none;
+            color: #9ca3af;
+            font-size: 1.15rem;
+            line-height: 1;
+            backdrop-filter: none;
+            -webkit-backdrop-filter: none;
+        }
+        .resume-toast-dismiss:hover {
+            background: rgba(255, 255, 255, 0.12);
+            color: #ffffff;
+            transform: none;
+        }
         .hide-cursor {
             cursor: none !important;
         }
@@ -341,6 +398,23 @@
             }
             .player-title {
                 font-size: 1rem;
+            }
+            .resume-toast {
+                top: 62px;
+                left: 14px;
+                right: 14px;
+                width: fit-content;
+                max-width: calc(100% - 28px);
+                font-size: 0.82rem;
+            }
+            .resume-toast-btn {
+                width: auto;
+                height: auto;
+                padding: 4px 10px;
+            }
+            .resume-toast-dismiss {
+                width: 26px;
+                height: 26px;
             }
             .controls {
                 padding: 16px 14px 12px 14px;
