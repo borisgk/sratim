@@ -1724,5 +1724,99 @@ test "SratimStorage: getRecentlyAdded interleaves movies and smart-groups TV sho
     try testing.expectEqual(@as(usize, 1), other_st.movies);
 }
 
+test "findNextEpisodeInSlice handles gaps, cross-season transitions, finale, and Specials" {
+    const testing = std.testing;
+    const media_mod = @import("media.zig");
+
+    const episodes = [_]schema.Episode{
+        .{ .id = 1, .show_id = 1, .file_path = "s00e01.mkv", .season = 0, .episode = 1, .is_present = true },
+        .{ .id = 2, .show_id = 1, .file_path = "s00e02.mkv", .season = 0, .episode = 2, .is_present = true },
+        .{ .id = 10, .show_id = 1, .file_path = "s01e01.mkv", .season = 1, .episode = 1, .is_present = true },
+        .{ .id = 11, .show_id = 1, .file_path = "s01e02.mkv", .season = 1, .episode = 2, .is_present = false },
+        .{ .id = 12, .show_id = 1, .file_path = "s01e03.mkv", .season = 1, .episode = 3, .is_present = true },
+        .{ .id = 20, .show_id = 1, .file_path = "s02e01.mkv", .season = 2, .episode = 1, .is_present = false },
+        .{ .id = 21, .show_id = 1, .file_path = "s02e02.mkv", .season = 2, .episode = 2, .is_present = true },
+    };
+
+    // Specials advance within Specials, never jumping into Season 1
+    try testing.expectEqual(@as(i64, 2), media_mod.findNextEpisodeInSlice(&episodes, 1).?.id);
+    try testing.expect(media_mod.findNextEpisodeInSlice(&episodes, 2) == null);
+
+    // Same-season skips absent episode (gap S01E01 -> S01E03)
+    try testing.expectEqual(@as(i64, 12), media_mod.findNextEpisodeInSlice(&episodes, 10).?.id);
+
+    // Cross-season skips absent S02E01 -> lands on S02E02
+    try testing.expectEqual(@as(i64, 21), media_mod.findNextEpisodeInSlice(&episodes, 12).?.id);
+
+    // Series finale returns null
+    try testing.expect(media_mod.findNextEpisodeInSlice(&episodes, 21) == null);
+
+    // Unknown episode id returns null
+    try testing.expect(media_mod.findNextEpisodeInSlice(&episodes, 999) == null);
+}
+
+test "SratimStorage.getNextEpisode sorts deterministically and returns cloned next episode" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const snap = "tmp/test_next_ep.json";
+    const wal = "tmp/test_next_ep.wal";
+    const persons = "tmp/test_next_ep_persons";
+    defer std.Io.Dir.cwd().deleteFile(testing.io, snap) catch {};
+    defer std.Io.Dir.cwd().deleteFile(testing.io, wal) catch {};
+    defer std.Io.Dir.cwd().deleteTree(testing.io, persons) catch {};
+
+    var storage = engine.SratimStorage.init(allocator, testing.io, snap, wal, persons);
+    defer storage.deinit();
+
+    const show_id = try storage.addOrUpdateShow(.{
+        .id = 0,
+        .library_id = 1,
+        .path = "shows/next_test",
+        .title = "Next Test",
+        .is_present = true,
+    });
+
+    const ep_s2e1 = try storage.addOrUpdateEpisode(.{
+        .id = 0,
+        .show_id = show_id,
+        .file_path = "s02e01.mkv",
+        .season = 2,
+        .episode = 1,
+        .title = "Season Two Premiere",
+        .is_present = true,
+    });
+    const ep_s1e2 = try storage.addOrUpdateEpisode(.{
+        .id = 0,
+        .show_id = show_id,
+        .file_path = "s01e02.mkv",
+        .season = 1,
+        .episode = 2,
+        .title = "Finale",
+        .is_present = true,
+    });
+    const ep_s0e1 = try storage.addOrUpdateEpisode(.{
+        .id = 0,
+        .show_id = show_id,
+        .file_path = "s00e01.mkv",
+        .season = 0,
+        .episode = 1,
+        .title = "Pilot Special",
+        .is_present = true,
+    });
+
+    {
+        var next = (try storage.getNextEpisode(allocator, show_id, ep_s1e2)).?;
+        defer next.deinit(allocator);
+        try testing.expectEqual(ep_s2e1, next.id);
+        try testing.expectEqualStrings("Season Two Premiere", next.title.?);
+    }
+
+    // Specials do not jump into regular seasons
+    try testing.expect((try storage.getNextEpisode(allocator, show_id, ep_s0e1)) == null);
+    // Series finale returns null
+    try testing.expect((try storage.getNextEpisode(allocator, show_id, ep_s2e1)) == null);
+}
+
 
 

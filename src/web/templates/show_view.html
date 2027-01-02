@@ -121,7 +121,11 @@
             }
 
             if (updateHash) {
-                history.replaceState(null, '', season === 'cast' ? '#cast' : '#season-' + season);
+                const url = new URL(window.location.href);
+                url.searchParams.delete('season');
+                url.searchParams.delete('ep');
+                url.hash = season === 'cast' ? '#cast' : '#season-' + season;
+                history.replaceState(null, '', url.pathname + url.search + url.hash);
             }
         }
 
@@ -161,6 +165,23 @@
         }
         checkHash();
         window.addEventListener('hashchange', checkHash);
+
+        (function scrollToReturnedEpisode() {
+            const url = new URL(window.location.href);
+            const epId = url.searchParams.get('ep');
+            if (!epId || !/^\d+$/.test(epId)) return;
+            const row = document.getElementById('episode-' + epId);
+            if (row) {
+                const section = row.closest('.season-section');
+                if (!section || section.style.display !== 'none') {
+                    requestAnimationFrame(() => {
+                        row.scrollIntoView({ block: 'center', behavior: 'auto' });
+                    });
+                }
+            }
+            url.searchParams.delete('ep');
+            history.replaceState(null, '', url.pathname + url.search + url.hash);
+        })();
 
         if (searchInput) {
             searchInput.addEventListener('input', (e) => {

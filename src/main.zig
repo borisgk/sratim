@@ -378,6 +378,7 @@ test {
     _ = @import("web/handlers/auth.zig");
     _ = @import("web/handlers/api_v1/auth.zig");
     _ = @import("web/handlers/player/common.zig");
+    _ = @import("web/handlers/player/html.zig");
     _ = @import("web/handlers/player/raw.zig");
     _ = @import("web/catalog/cards_test.zig");
     if (build_options.test_audio) {

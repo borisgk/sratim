@@ -476,6 +476,25 @@ pub fn handleGetEpisode(
         .{ ep_file_size, ep_runtime, ep_duration_sec, ep_resume_pos },
     ));
     try json.appendSlice(allocator, ep_audio_tracks_json.items);
+
+    var next_ep_opt = cat.getNextEpisode(allocator, ep.show_id, ep.id) catch null;
+    defer if (next_ep_opt) |*nep| nep.deinit(allocator);
+    if (next_ep_opt) |nep| {
+        const next_title = nep.title orelse std.fs.path.basename(nep.file_path);
+        var next_still_buf: [48]u8 = undefined;
+        const next_still_path = utils.resolveArtworkPath(&next_still_buf, nep.still_path, nep.has_thumb, 'e', nep.id) orelse "";
+        try json.appendSlice(allocator, try std.fmt.bufPrint(
+            &num_buf,
+            ",\"next_episode\":{{\"id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
+            .{ nep.id, nep.season, nep.episode },
+        ));
+        try utils.escapeJsonString(&json, allocator, next_title);
+        try json.appendSlice(allocator, "\",\"still_path\":\"");
+        try utils.escapeJsonString(&json, allocator, next_still_path);
+        try json.appendSlice(allocator, "\"}");
+    } else {
+        try json.appendSlice(allocator, ",\"next_episode\":null");
+    }
     try json.appendSlice(allocator, "}}");
 
     try request.respond(json.items, .{

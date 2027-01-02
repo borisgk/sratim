@@ -4,6 +4,7 @@ const logging_mod = @import("../../db/logging.zig");
 const config_mod = @import("../../config.zig");
 const metadata_mod = @import("../../db/metadata.zig");
 const tmdb = @import("../../media/tmdb.zig");
+const utils = @import("../utils.zig");
 pub const catalog_show = @import("../catalog/show.zig");
 pub const renderCastCard = catalog_show.renderCastCard;
 
@@ -125,6 +126,8 @@ pub fn handleShow(
     defer if (ep_progress_opt) |pl| allocator.free(pl);
     const ep_progress = ep_progress_opt orelse &[_]logging_mod.EpisodeProgressInfo{};
 
+    const requested_season = utils.parseQueryInt(i32, request.head.target, "season");
+
     const html = try catalog_show.renderShowPage(
         allocator,
         show,
@@ -135,6 +138,7 @@ pub fn handleShow(
         cat,
         is_admin,
         csrf_token,
+        requested_season,
     );
     defer allocator.free(html);
 

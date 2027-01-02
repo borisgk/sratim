@@ -29,6 +29,19 @@
         const resumeToastText = document.getElementById('resume-toast-text');
         const resumeStartOverBtn = document.getElementById('resume-start-over-btn');
         const resumeToastDismiss = document.getElementById('resume-toast-dismiss');
+        const btnNextEp = document.getElementById('next-ep-btn');
+        const btnAutoplay = document.getElementById('autoplay-btn');
+        const upNextCard = document.getElementById('up-next-card');
+        const upNextStatus = document.getElementById('up-next-status');
+        const upNextDismiss = document.getElementById('up-next-dismiss');
+        const upNextThumb = document.getElementById('up-next-thumb');
+        const upNextBadge = document.getElementById('up-next-badge');
+        const upNextTitle = document.getElementById('up-next-title');
+        const upNextProgress = document.getElementById('up-next-progress');
+        const upNextProgressFill = document.getElementById('up-next-progress-fill');
+        const upNextPlayBtn = document.getElementById('up-next-play-btn');
+        const upNextCancelBtn = document.getElementById('up-next-cancel-btn');
+        const upNextAutoplayToggle = document.getElementById('up-next-autoplay-toggle');
 
         const DURATION = __DURATION__;
         const MEDIA_QUERY = '__MEDIA_QUERY__';
@@ -42,6 +55,7 @@
         const CSRF_TOKEN = '__CSRF_TOKEN__';
         const PLAY_TOKEN = '__PLAY_TOKEN__';
         const PLAY_TOKEN_PARAM = PLAY_TOKEN ? `&token=${encodeURIComponent(PLAY_TOKEN)}` : '';
+        const NEXT_EPISODE = __NEXT_EPISODE_JSON__;
 
         const svgPlay = '<svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M8 5v14l11-7z"/></svg>';
         const svgPause = '<svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
@@ -166,6 +180,277 @@
                     resumeStartOverBtn.addEventListener('click', (e) => {
                         e.stopPropagation();
                         this.restartFromBeginning();
+                    });
+                }
+            }
+        };
+
+        const UpNextManager = {
+            STORAGE_KEY: 'sratim_autoplay_next',
+            COUNTDOWN_SECS: 10,
+            PREVIEW_REMAINING_SECS: 30,
+            PREVIEW_RATIO: 0.95,
+            autoPlayEnabled: true,
+            dismissed: false,
+            shown: false,
+            countdownTimer: null,
+            countdownEndsAt: 0,
+            isAdvancing: false,
+
+            formatEpCode(ep) {
+                return 'S' + String(ep.season).padStart(2, '0') + 'E' + String(ep.episode).padStart(2, '0');
+            },
+
+            announce(msg) {
+                if (typeof document.ariaNotify === 'function') {
+                    try {
+                        document.ariaNotify(msg);
+                    } catch (_) {}
+                }
+            },
+
+            loadAutoPlayPref() {
+                try {
+                    const saved = localStorage.getItem(this.STORAGE_KEY);
+                    if (saved === '0' || saved === 'false') return false;
+                    if (saved === '1' || saved === 'true') return true;
+                } catch (_) {}
+                return true;
+            },
+
+            syncAutoPlayUI() {
+                if (upNextAutoplayToggle) {
+                    upNextAutoplayToggle.checked = this.autoPlayEnabled;
+                }
+                if (btnAutoplay) {
+                    btnAutoplay.setAttribute('aria-checked', this.autoPlayEnabled ? 'true' : 'false');
+                    btnAutoplay.classList.toggle('active', this.autoPlayEnabled);
+                    const label = 'Auto-play next episode: ' + (this.autoPlayEnabled ? 'On' : 'Off');
+                    btnAutoplay.title = label;
+                    btnAutoplay.setAttribute('aria-label', label);
+                }
+            },
+
+            setAutoPlay(enabled) {
+                this.autoPlayEnabled = Boolean(enabled);
+                try {
+                    localStorage.setItem(this.STORAGE_KEY, this.autoPlayEnabled ? '1' : '0');
+                } catch (_) {}
+                this.syncAutoPlayUI();
+                if (!this.autoPlayEnabled) {
+                    this.cancelCountdown();
+                } else if (video.ended && this.shown && !this.dismissed && !CastController.isCasting) {
+                    this.startCountdown();
+                }
+            },
+
+            showCard(isEnded) {
+                if (!NEXT_EPISODE || !upNextCard || this.isAdvancing) return;
+                const code = this.formatEpCode(NEXT_EPISODE);
+                const title = NEXT_EPISODE.title || code;
+
+                if (upNextBadge) upNextBadge.textContent = code;
+                if (upNextTitle) upNextTitle.textContent = title;
+                if (upNextThumb) {
+                    if (NEXT_EPISODE.still_url) {
+                        upNextThumb.src = NEXT_EPISODE.still_url;
+                        upNextThumb.classList.remove('hidden');
+                    } else {
+                        upNextThumb.removeAttribute('src');
+                        upNextThumb.classList.add('hidden');
+                    }
+                }
+                if (!this.shown) {
+                    this.shown = true;
+                    if (upNextStatus) upNextStatus.textContent = 'Up Next';
+                    if (upNextProgress) upNextProgress.classList.add('hidden');
+                    if (upNextProgressFill) upNextProgressFill.style.width = '0%';
+                    upNextCard.classList.remove('hidden');
+                    this.announce('Up Next: ' + code + ' ' + title + '. Actions available.');
+                } else {
+                    upNextCard.classList.remove('hidden');
+                }
+
+                if (isEnded && this.autoPlayEnabled) {
+                    this.startCountdown();
+                }
+            },
+
+            hideCard(returnFocus = false) {
+                this.cancelCountdown();
+                const hadFocus = upNextCard && upNextCard.contains(document.activeElement);
+                this.shown = false;
+                if (upNextCard) upNextCard.classList.add('hidden');
+                if (returnFocus && hadFocus && btnNextEp && btnNextEp.style.display !== 'none') {
+                    btnNextEp.focus();
+                }
+            },
+
+            dismiss() {
+                this.dismissed = true;
+                this.hideCard(true);
+            },
+
+            startCountdown() {
+                if (!NEXT_EPISODE || this.isAdvancing || this.countdownTimer) return;
+                const totalMs = this.COUNTDOWN_SECS * 1000;
+                this.countdownEndsAt = Date.now() + totalMs;
+                if (upNextProgress) upNextProgress.classList.remove('hidden');
+                const tick = () => {
+                    const remainingMs = Math.max(0, this.countdownEndsAt - Date.now());
+                    const secsLeft = Math.ceil(remainingMs / 1000);
+                    const pct = Math.min(100, ((totalMs - remainingMs) / totalMs) * 100);
+                    if (upNextStatus) {
+                        upNextStatus.textContent = secsLeft > 0 ? ('Playing next in ' + secsLeft + 's') : 'Starting next episode...';
+                    }
+                    if (upNextProgressFill) upNextProgressFill.style.width = pct + '%';
+                    if (remainingMs <= 0) {
+                        this.advanceToNext();
+                    }
+                };
+                tick();
+                this.countdownTimer = setInterval(tick, 200);
+            },
+
+            cancelCountdown() {
+                if (this.countdownTimer) {
+                    clearInterval(this.countdownTimer);
+                    this.countdownTimer = null;
+                }
+                if (upNextProgress) upNextProgress.classList.add('hidden');
+                if (upNextProgressFill) upNextProgressFill.style.width = '0%';
+                if (upNextStatus) upNextStatus.textContent = 'Up Next';
+            },
+
+            onTimeUpdate(actualTime) {
+                if (!NEXT_EPISODE || CastController.isCasting || !(DURATION > 0) || this.isAdvancing) return;
+                const remaining = DURATION - actualTime;
+                const ratio = actualTime / DURATION;
+                const nearEnd = (DURATION > 15 && actualTime >= 5) &&
+                    (remaining <= this.PREVIEW_REMAINING_SECS || ratio >= this.PREVIEW_RATIO);
+                if (nearEnd) {
+                    if (!this.dismissed && !this.shown) {
+                        this.showCard(false);
+                    }
+                } else if (remaining > this.PREVIEW_REMAINING_SECS + 5 && ratio < 0.92) {
+                    this.dismissed = false;
+                    if (this.shown) {
+                        this.hideCard(false);
+                    }
+                }
+            },
+
+            onEnded() {
+                const finalPos = DURATION > 0 ? DURATION : getAbsoluteTime();
+                WatchTracker.sendEvent('stop', finalPos);
+                if (topBar) topBar.classList.remove('inactive');
+                if (controls) controls.classList.remove('inactive');
+                playerWrapper.classList.remove('hide-cursor');
+                if (!NEXT_EPISODE || CastController.isCasting || this.dismissed) return;
+                this.showCard(true);
+            },
+
+            onCastStateChanged(isCasting) {
+                if (isCasting) {
+                    this.cancelCountdown();
+                    this.hideCard(false);
+                }
+            },
+
+            advanceToNext() {
+                if (!NEXT_EPISODE || this.isAdvancing) return;
+                this.isAdvancing = true;
+                this.cancelCountdown();
+
+                const finalPos = (video.ended && DURATION > 0)
+                    ? DURATION
+                    : (CastController.isCasting ? CastController.getPosition() : getAbsoluteTime());
+
+                try {
+                    if (video && !video.paused) video.pause();
+                    if (abortController) abortController.abort();
+                } catch (_) {}
+
+                WatchTracker.sendEvent('stop', finalPos);
+
+                if (CastController.isCasting && window.cast && window.cast.framework) {
+                    try {
+                        CastController.disconnectHandled = true;
+                        cast.framework.CastContext.getInstance().endCurrentSession(true);
+                    } catch (_) {}
+                }
+
+                const nextUrl = '/player?episode_id=' + encodeURIComponent(String(NEXT_EPISODE.id)) + '&start=0';
+                try {
+                    window.location.assign(nextUrl);
+                } catch (_) {
+                    window.location.href = nextUrl;
+                }
+            },
+
+            init() {
+                if (!NEXT_EPISODE) return;
+
+                this.autoPlayEnabled = this.loadAutoPlayPref();
+                if (upNextAutoplayToggle && !('switch' in HTMLInputElement.prototype)) {
+                    upNextAutoplayToggle.classList.add('switch-fallback');
+                }
+
+                const code = this.formatEpCode(NEXT_EPISODE);
+                const label = 'Next: ' + code + ' — ' + (NEXT_EPISODE.title || code);
+                if (btnNextEp) {
+                    btnNextEp.style.display = 'flex';
+                    btnNextEp.title = label;
+                    btnNextEp.setAttribute('aria-label', label);
+                    btnNextEp.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.advanceToNext();
+                    });
+                }
+
+                if (btnAutoplay) {
+                    btnAutoplay.style.display = 'flex';
+                    btnAutoplay.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.setAutoPlay(!this.autoPlayEnabled);
+                    });
+                }
+
+                this.syncAutoPlayUI();
+
+                if (upNextThumb) {
+                    upNextThumb.addEventListener('error', () => {
+                        upNextThumb.classList.add('hidden');
+                    });
+                }
+                if (upNextCard) {
+                    upNextCard.addEventListener('click', (e) => e.stopPropagation());
+                }
+                if (upNextPlayBtn) {
+                    upNextPlayBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.advanceToNext();
+                    });
+                }
+                if (upNextCancelBtn) {
+                    upNextCancelBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        if (this.countdownTimer) {
+                            this.cancelCountdown();
+                        } else {
+                            this.dismiss();
+                        }
+                    });
+                }
+                if (upNextDismiss) {
+                    upNextDismiss.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        this.dismiss();
+                    });
+                }
+                if (upNextAutoplayToggle) {
+                    upNextAutoplayToggle.addEventListener('change', (e) => {
+                        this.setAutoPlay(e.target.checked);
                     });
                 }
             }
@@ -812,12 +1097,14 @@
                 StreamEngine.detach();
                 btnCast.classList.add('active');
                 castingOverlay.classList.remove('hidden');
+                UpNextManager.onCastStateChanged(true);
             },
 
             onDisconnected(resumeTime) {
                 this.isCasting = false;
                 btnCast.classList.remove('active');
                 castingOverlay.classList.add('hidden');
+                UpNextManager.onCastStateChanged(false);
                 const targetTime = (typeof resumeTime === 'number') ? resumeTime : this.getPosition();
                 StreamEngine.loadVideo(targetTime);
             },
@@ -906,6 +1193,7 @@
 
             video.addEventListener('play', () => {
                 playpause.innerHTML = svgPause;
+                UpNextManager.cancelCountdown();
                 WatchTracker.sendEvent('start', getAbsoluteTime());
                 if (streamDisconnected) {
                     const remainingBuffer = (currentSourceBuffer && currentSourceBuffer.buffered.length > 0)
@@ -967,6 +1255,8 @@
                     lastReportedPosition = actualTime;
                     WatchTracker.sendEvent('progress', actualTime);
                 }
+
+                UpNextManager.onTimeUpdate(actualTime);
 
                 if (streamDisconnected && !isReconnecting) {
                     const remainingBuffer = (currentSourceBuffer && currentSourceBuffer.buffered.length > 0)
@@ -1113,9 +1403,11 @@
                     clearTimeout(inactivityTimeout);
                     inactivityTimeout = null;
                 }
-                if (!video.paused && !CastController.isCasting) {
+                if (!video.paused && !video.ended && !CastController.isCasting) {
                     inactivityTimeout = setTimeout(() => {
-                        if (!audioMenu.classList.contains('hidden') || !subtitlesMenu.classList.contains('hidden')) {
+                        if (!audioMenu.classList.contains('hidden') ||
+                            !subtitlesMenu.classList.contains('hidden') ||
+                            (upNextCard && (upNextCard.matches(':hover') || upNextCard.contains(document.activeElement)))) {
                             return;
                         }
                         if (topBar) topBar.classList.add('inactive');
@@ -1182,10 +1474,19 @@
                 }
             });
 
+            video.addEventListener('ended', () => {
+                if (inactivityTimeout) {
+                    clearTimeout(inactivityTimeout);
+                    inactivityTimeout = null;
+                }
+                UpNextManager.onEnded();
+            });
+
             playerWrapper.addEventListener('click', (e) => {
                 if (e.target.closest('#controls') ||
                     e.target.closest('#player-top-bar') ||
                     e.target.closest('#resume-toast') ||
+                    e.target.closest('#up-next-card') ||
                     e.target.closest('#audio-menu') ||
                     e.target.closest('#subtitles-menu') ||
                     e.target.closest('#casting-overlay') ||
@@ -1200,6 +1501,7 @@
                 if (e.target.closest('#controls') ||
                     e.target.closest('#player-top-bar') ||
                     e.target.closest('#resume-toast') ||
+                    e.target.closest('#up-next-card') ||
                     e.target.closest('#audio-menu') ||
                     e.target.closest('#subtitles-menu')) {
                     return;
@@ -1228,8 +1530,17 @@
                         subtitlesMenu.classList.add('hidden');
                         return;
                     }
+                    if (upNextCard && !upNextCard.classList.contains('hidden')) {
+                        UpNextManager.dismiss();
+                        return;
+                    }
                     e.preventDefault();
                     handleBack();
+                } else if (e.shiftKey && (e.key === 'N' || e.key === 'n')) {
+                    if (NEXT_EPISODE) {
+                        e.preventDefault();
+                        UpNextManager.advanceToNext();
+                    }
                 } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
                     e.preventDefault();
                     const delta = e.key === 'ArrowRight' ? 10 : -10;
@@ -1271,7 +1582,7 @@
 
             let stopSent = false;
             const handleStop = () => {
-                if (stopSent) return;
+                if (stopSent || UpNextManager.isAdvancing) return;
                 stopSent = true;
                 WatchTracker.sendEvent('stop', getAbsoluteTime());
             };
@@ -1286,6 +1597,7 @@
         AudioManager.initUI();
         CastController.init();
         ResumeToast.init();
+        UpNextManager.init();
         initControls();
 
         // Auto-select Forced subtitle track if available

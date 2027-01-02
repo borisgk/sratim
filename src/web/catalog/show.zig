@@ -77,6 +77,7 @@ pub fn renderShowPage(
     cat: anytype,
     is_admin: bool,
     csrf_token: []const u8,
+    requested_season: ?i32,
 ) ![]u8 {
     var progress_map = std.AutoHashMap(i64, logging_mod.EpisodeProgressInfo).init(allocator);
     defer progress_map.deinit();
@@ -121,14 +122,26 @@ pub fn renderShowPage(
 
     const has_multiple_seasons = seasons_list.items.len > 1;
 
-    // Default active season: prefer Season 1 if present; otherwise first season in list
+    // Default active season: honor valid requested_season, else prefer Season 1, else first season in list
     var default_season: i32 = -1;
     if (seasons_list.items.len > 0) {
-        default_season = seasons_list.items[0];
-        for (seasons_list.items) |s| {
-            if (s == 1) {
-                default_season = 1;
-                break;
+        var found_requested = false;
+        if (requested_season) |req_s| {
+            for (seasons_list.items) |s| {
+                if (s == req_s) {
+                    default_season = req_s;
+                    found_requested = true;
+                    break;
+                }
+            }
+        }
+        if (!found_requested) {
+            default_season = seasons_list.items[0];
+            for (seasons_list.items) |s| {
+                if (s == 1) {
+                    default_season = 1;
+                    break;
+                }
             }
         }
     }
@@ -224,7 +237,9 @@ pub fn renderShowPage(
         const eff_dur: f64 = if (prog_opt) |p| (if (p.duration > 0.0) p.duration else ep.duration_sec) else ep.duration_sec;
         const watch_state = utils.classifyWatchState(saved_pos, eff_dur);
 
-        try seasons_buf.appendSlice(allocator, "    <div class=\"episode-row\" data-name=\"");
+        var ep_row_prefix_buf: [96]u8 = undefined;
+        const ep_row_prefix = try std.fmt.bufPrint(&ep_row_prefix_buf, "    <div class=\"episode-row\" id=\"episode-{d}\" data-episode-id=\"{d}\" data-name=\"", .{ ep_id, ep_id });
+        try seasons_buf.appendSlice(allocator, ep_row_prefix);
         try utils.escapeHtml(&seasons_buf, allocator, display_title);
         try seasons_buf.appendSlice(allocator, "\">\n");
 

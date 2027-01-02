@@ -324,11 +324,50 @@ pub fn getEpisodesByShow(self: *SratimStorage, allocator: std.mem.Allocator, sho
     std.sort.pdq(schema.Episode, list.items, {}, struct {
         fn lessThan(_: void, a: schema.Episode, b: schema.Episode) bool {
             if (a.season != b.season) return a.season < b.season;
-            return a.episode < b.episode;
+            if (a.episode != b.episode) return a.episode < b.episode;
+            return a.id < b.id;
         }
     }.lessThan);
 
     return try list.toOwnedSlice(allocator);
+}
+
+/// Given an episode slice sorted by `(season, episode, id)`, finds the next present episode.
+/// Specials (`season == 0`) advance only within Specials and never auto-jump into regular seasons.
+/// Regular seasons (`season > 0`) advance to the next episode or next season and never jump into Specials.
+pub fn findNextEpisodeInSlice(episodes: []const schema.Episode, current_episode_id: i64) ?schema.Episode {
+    var cur_idx: ?usize = null;
+    for (episodes, 0..) |ep, i| {
+        if (ep.id == current_episode_id) {
+            cur_idx = i;
+            break;
+        }
+    }
+    const idx = cur_idx orelse return null;
+    const cur = episodes[idx];
+
+    for (episodes[idx + 1 ..]) |ep| {
+        if (!ep.is_present) continue;
+        if (cur.season == 0) {
+            if (ep.season == 0) return ep;
+            return null;
+        }
+        if (ep.season > 0) return ep;
+    }
+    return null;
+}
+
+pub fn getNextEpisode(self: *SratimStorage, allocator: std.mem.Allocator, show_id: i64, current_episode_id: i64) !?schema.Episode {
+    const episodes = try self.getEpisodesByShow(allocator, show_id);
+    defer {
+        for (episodes) |*ep| ep.deinit(allocator);
+        allocator.free(episodes);
+    }
+
+    if (findNextEpisodeInSlice(episodes, current_episode_id)) |next_ep| {
+        return try next_ep.clone(allocator);
+    }
+    return null;
 }
 
 pub fn linkEpisodeMetadata(

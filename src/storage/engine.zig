@@ -149,6 +149,7 @@ pub const SratimStorage = struct {
     pub const addOrUpdateEpisode = media_mod.addOrUpdateEpisode;
     pub const getEpisodeById = media_mod.getEpisodeById;
     pub const getEpisodesByShow = media_mod.getEpisodesByShow;
+    pub const getNextEpisode = media_mod.getNextEpisode;
     pub const linkEpisodeMetadata = media_mod.linkEpisodeMetadata;
     pub const countEpisodes = media_mod.countEpisodes;
     pub const totalEpisodeStorage = media_mod.totalEpisodeStorage;

@@ -165,6 +165,7 @@ test "renderShowPage renders progress bar, resume/restart buttons, and watched b
         DummyCat{},
         false,
         "csrf_tok",
+        null,
     );
     defer allocator.free(html);
 
@@ -228,6 +229,7 @@ test "renderShowPage keeps show hero backdrop original and serves episode stills
         DummyCat{},
         false,
         "csrf_tok",
+        null,
     );
     defer allocator.free(html);
 
@@ -246,4 +248,63 @@ test "renderShowPage keeps show hero backdrop original and serves episode stills
         .{thumbnailer.CURRENT_THUMB_VERSION},
     );
     try std.testing.expect(std.mem.indexOf(u8, html, expected_local) != null);
+}
+
+test "renderShowPage honors requested_season and falls back to Season 1 when omitted or invalid" {
+    const allocator = std.testing.allocator;
+
+    const show = db_mod.schema.Show{
+        .id = 12,
+        .library_id = 1,
+        .path = "shows/seasons_test",
+        .title = "Multi Season Show",
+        .is_present = true,
+    };
+
+    const episodes = [_]db_mod.schema.Episode{
+        .{ .id = 10, .show_id = 12, .file_path = "s00e01.mkv", .season = 0, .episode = 1, .title = "Special Ep", .is_present = true },
+        .{ .id = 11, .show_id = 12, .file_path = "s01e01.mkv", .season = 1, .episode = 1, .title = "Season 1 Ep", .is_present = true },
+        .{ .id = 12, .show_id = 12, .file_path = "s02e01.mkv", .season = 2, .episode = 1, .title = "Season 2 Ep", .is_present = true },
+        .{ .id = 15, .show_id = 12, .file_path = "s05e01.mkv", .season = 5, .episode = 1, .title = "Season 5 Ep", .is_present = true },
+    };
+
+    const DummyCat = struct {
+        pub fn getPersonById(_: @This(), _: std.mem.Allocator, _: i64) !?db_mod.schema.Person {
+            return null;
+        }
+    };
+
+    // requested_season = 5 -> Season 5 active, Season 1 hidden, episode row has id & data-episode-id
+    {
+        const html = try catalog_show.renderShowPage(allocator, show, &.{}, &episodes, &.{}, null, DummyCat{}, false, "csrf_tok", 5);
+        defer allocator.free(html);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-tab active\" data-season=\"5\" aria-selected=\"true\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-section active\" id=\"season-5\" data-season=\"5\">") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "id=\"season-1\" data-season=\"1\" style=\"display: none;\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "id=\"episode-15\" data-episode-id=\"15\"") != null);
+    }
+
+    // requested_season = 0 -> Specials active
+    {
+        const html = try catalog_show.renderShowPage(allocator, show, &.{}, &episodes, &.{}, null, DummyCat{}, false, "csrf_tok", 0);
+        defer allocator.free(html);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-tab active\" data-season=\"0\" aria-selected=\"true\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-section active\" id=\"season-0\" data-season=\"0\">") != null);
+    }
+
+    // requested_season = 99 (invalid) -> fallback to Season 1 active
+    {
+        const html = try catalog_show.renderShowPage(allocator, show, &.{}, &episodes, &.{}, null, DummyCat{}, false, "csrf_tok", 99);
+        defer allocator.free(html);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-tab active\" data-season=\"1\" aria-selected=\"true\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-section active\" id=\"season-1\" data-season=\"1\">") != null);
+    }
+
+    // requested_season = null -> Season 1 active
+    {
+        const html = try catalog_show.renderShowPage(allocator, show, &.{}, &episodes, &.{}, null, DummyCat{}, false, "csrf_tok", null);
+        defer allocator.free(html);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-tab active\" data-season=\"1\" aria-selected=\"true\"") != null);
+        try std.testing.expect(std.mem.indexOf(u8, html, "class=\"season-section active\" id=\"season-1\" data-season=\"1\">") != null);
+    }
 }

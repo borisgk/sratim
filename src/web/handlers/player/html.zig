@@ -117,6 +117,10 @@ pub fn handlePlayer(
     var free_return_url = false;
     defer if (free_return_url) allocator.free(return_url);
 
+    var next_episode_json: []const u8 = "null";
+    var free_next_episode_json = false;
+    defer if (free_next_episode_json) allocator.free(next_episode_json);
+
     if (movie_id) |mid| {
         return_url = try std.fmt.allocPrint(allocator, "/details?id={d}", .{mid});
         free_return_url = true;
@@ -137,19 +141,25 @@ pub fn handlePlayer(
                     var mut = ep;
                     mut.deinit(allocator);
                 }
-                return_url = try std.fmt.allocPrint(allocator, "/show?id={d}", .{ep.show_id});
+                return_url = try formatEpisodeReturnUrl(allocator, ep.show_id, ep.season, ep.id);
                 free_return_url = true;
+
+                var sh_opt = cat.getShowById(allocator, ep.show_id) catch null;
+                defer if (sh_opt) |*sh| sh.deinit(allocator);
+
                 if (ep.title) |t| {
                     media_title = try allocator.dupe(u8, t);
                     free_title = true;
-                } else if (cat.getShowById(allocator, ep.show_id) catch null) |sh| {
-                    defer {
-                        var mut_sh = sh;
-                        mut_sh.deinit(allocator);
-                    }
+                } else if (sh_opt) |sh| {
                     media_title = try std.fmt.allocPrint(allocator, "{s} S{d}E{d}", .{ sh.title, ep.season, ep.episode });
                     free_title = true;
                 }
+
+                var next_ep_opt = cat.getNextEpisode(allocator, ep.show_id, ep.id) catch null;
+                defer if (next_ep_opt) |*nep| nep.deinit(allocator);
+
+                next_episode_json = try formatNextEpisodeJson(allocator, next_ep_opt, sh_opt);
+                free_next_episode_json = true;
             }
         }
     }
@@ -185,6 +195,7 @@ pub fn handlePlayer(
         return_url,
         session_info.csrf_token[0..],
         play_token,
+        next_episode_json,
     );
 
     try request.respond(html_content, .{
@@ -210,6 +221,7 @@ fn generatePlayerHtml(
     return_url: []const u8,
     csrf_token: []const u8,
     play_token: []const u8,
+    next_episode_json: []const u8,
 ) ![]u8 {
     const safe_dur_sec: u32 = if (std.math.isFinite(duration) and duration > 0.0)
         @intFromFloat(@min(duration, @as(f64, @floatFromInt(std.math.maxInt(u32)))))
@@ -251,6 +263,7 @@ fn generatePlayerHtml(
         .RETURN_URL = return_url_escaped.items,
         .CSRF_TOKEN = csrf_token,
         .PLAY_TOKEN = play_token,
+        .NEXT_EPISODE_JSON = next_episode_json,
     });
     defer allocator.free(rendered_js);
 
@@ -271,4 +284,146 @@ fn generatePlayerHtml(
         .RETURN_URL = return_url_html,
         .CSRF_TOKEN = csrf_token,
     });
+}
+
+pub fn formatEpisodeReturnUrl(
+    allocator: std.mem.Allocator,
+    show_id: i64,
+    season: i32,
+    episode_id: i64,
+) ![]u8 {
+    return std.fmt.allocPrint(
+        allocator,
+        "/show?id={d}&season={d}&ep={d}#season-{d}",
+        .{ show_id, season, episode_id, season },
+    );
+}
+
+test "formatEpisodeReturnUrl includes show id, season query, ep id, and season hash" {
+    const allocator = std.testing.allocator;
+
+    const s5 = try formatEpisodeReturnUrl(allocator, 42, 5, 307);
+    defer allocator.free(s5);
+    try std.testing.expectEqualStrings("/show?id=42&season=5&ep=307#season-5", s5);
+
+    const specials = try formatEpisodeReturnUrl(allocator, 42, 0, 12);
+    defer allocator.free(specials);
+    try std.testing.expectEqualStrings("/show?id=42&season=0&ep=12#season-0", specials);
+}
+
+pub fn formatNextEpisodeJson(
+    allocator: std.mem.Allocator,
+    next_ep_opt: ?db_mod.schema.Episode,
+    show_opt: ?db_mod.schema.Show,
+) ![]u8 {
+    const next_ep = next_ep_opt orelse return try allocator.dupe(u8, "null");
+    const raw_title = next_ep.title orelse std.fs.path.basename(next_ep.file_path);
+
+    var ep_art_buf: [48]u8 = undefined;
+    var sh_art_buf: [48]u8 = undefined;
+    var still_url_buf = std.ArrayList(u8).empty;
+    defer still_url_buf.deinit(allocator);
+
+    if (utils.resolveArtworkPath(&ep_art_buf, next_ep.still_path, next_ep.has_thumb, 'e', next_ep.id)) |ep_art| {
+        try still_url_buf.appendSlice(allocator, "/images/stills/w300");
+        try still_url_buf.appendSlice(allocator, ep_art);
+    } else if (show_opt) |sh| {
+        if (utils.resolveArtworkPath(&sh_art_buf, sh.poster_path, sh.has_thumb, 's', sh.id)) |sh_art| {
+            try still_url_buf.appendSlice(allocator, "/images/posters/w185");
+            try still_url_buf.appendSlice(allocator, sh_art);
+        }
+    }
+
+    var json = std.ArrayList(u8).empty;
+    errdefer json.deinit(allocator);
+
+    var num_buf: [128]u8 = undefined;
+    try json.appendSlice(allocator, try std.fmt.bufPrint(
+        &num_buf,
+        "{{\"id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
+        .{ next_ep.id, next_ep.season, next_ep.episode },
+    ));
+    try utils.escapeJsonString(&json, allocator, raw_title);
+    try json.appendSlice(allocator, "\",\"still_url\":\"");
+    try utils.escapeJsonString(&json, allocator, still_url_buf.items);
+    try json.appendSlice(allocator, "\"}");
+
+    return json.toOwnedSlice(allocator);
+}
+
+test "formatNextEpisodeJson handles null, TMDB still, local thumb, show poster fallback, and escaping" {
+    const allocator = std.testing.allocator;
+    const thumbnailer = @import("../../../media/native/thumbnailer.zig");
+
+    // null -> "null"
+    {
+        const s = try formatNextEpisodeJson(allocator, null, null);
+        defer allocator.free(s);
+        try std.testing.expectEqualStrings("null", s);
+    }
+
+    // TMDB still + escaping
+    {
+        const ep = db_mod.schema.Episode{
+            .id = 88,
+            .show_id = 10,
+            .file_path = "s02e04.mkv",
+            .season = 2,
+            .episode = 4,
+            .title = "The \"Big\" Day <Now>",
+            .still_path = "/ep88.jpg",
+        };
+        const s = try formatNextEpisodeJson(allocator, ep, null);
+        defer allocator.free(s);
+        try std.testing.expectEqualStrings(
+            "{\"id\":88,\"season\":2,\"episode\":4,\"title\":\"The \\\"Big\\\" Day \\u003cNow\\u003e\",\"still_url\":\"/images/stills/w300/ep88.jpg\"}",
+            s,
+        );
+    }
+
+    // Local episode thumb fallback
+    {
+        const ep = db_mod.schema.Episode{
+            .id = 89,
+            .show_id = 10,
+            .file_path = "shows/S02E05.mkv",
+            .season = 2,
+            .episode = 5,
+            .has_thumb = true,
+        };
+        const s = try formatNextEpisodeJson(allocator, ep, null);
+        defer allocator.free(s);
+        const expected = try std.fmt.allocPrint(
+            allocator,
+            "{{\"id\":89,\"season\":2,\"episode\":5,\"title\":\"S02E05.mkv\",\"still_url\":\"/images/stills/w300/local_e_89_v{d}.jpg\"}}",
+            .{thumbnailer.CURRENT_THUMB_VERSION},
+        );
+        defer allocator.free(expected);
+        try std.testing.expectEqualStrings(expected, s);
+    }
+
+    // Show poster fallback when episode has no still or local thumb
+    {
+        const ep = db_mod.schema.Episode{
+            .id = 90,
+            .show_id = 10,
+            .file_path = "S02E06.mkv",
+            .season = 2,
+            .episode = 6,
+            .title = "Fallback Ep",
+        };
+        const show = db_mod.schema.Show{
+            .id = 10,
+            .library_id = 1,
+            .path = "shows/fb",
+            .title = "FB",
+            .poster_path = "/sh10.jpg",
+        };
+        const s = try formatNextEpisodeJson(allocator, ep, show);
+        defer allocator.free(s);
+        try std.testing.expectEqualStrings(
+            "{\"id\":90,\"season\":2,\"episode\":6,\"title\":\"Fallback Ep\",\"still_url\":\"/images/posters/w185/sh10.jpg\"}",
+            s,
+        );
+    }
 }
