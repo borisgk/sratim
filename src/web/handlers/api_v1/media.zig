@@ -139,14 +139,13 @@ pub fn handleGetMovie(
     defer json.deinit(allocator);
     try json.ensureTotalCapacity(allocator, 640 + overview.len + audio_tracks_json.items.len);
 
-    var num_buf: [128]u8 = undefined;
     try json.appendSlice(allocator, "{\"success\":true,\"play_token\":\"");
     try utils.escapeJsonString(&json, allocator, play_token);
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "\",\"play_token_expires_in\":{d},\"movie\":{{\"id\":{d},\"library_id\":{d},\"title\":\"",
         .{ security.PLAY_TOKEN_TTL_SECS, id, library_id },
-    ));
+    );
     try utils.escapeJsonString(&json, allocator, display_title);
     try json.appendSlice(allocator, "\",\"overview\":\"");
     try utils.escapeJsonString(&json, allocator, overview);
@@ -158,13 +157,13 @@ pub fn handleGetMovie(
     try utils.escapeJsonString(&json, allocator, release_date);
     try json.appendSlice(allocator, "\",\"tmdb_id\":\"");
     try json.appendSlice(allocator, tmdb_id);
-    try json.appendSlice(allocator, try std.fmt.bufPrint(&num_buf, "\",\"file_size\":{d},\"file_path\":\"", .{file_size}));
+    try json.print(allocator, "\",\"file_size\":{d},\"file_path\":\"", .{file_size});
     try utils.escapeJsonString(&json, allocator, file_path);
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "\",\"runtime\":{d},\"duration_sec\":{d:.2},\"resume_position\":{d:.1},\"audio_tracks\":",
         .{ runtime, duration_sec, resume_pos },
-    ));
+    );
     try json.appendSlice(allocator, audio_tracks_json.items);
     try json.appendSlice(allocator, "}}");
 
@@ -246,12 +245,11 @@ pub fn handleGetShow(
     defer json.deinit(allocator);
     try json.ensureTotalCapacity(allocator, episodes.len * 320 + 512);
 
-    var num_buf: [128]u8 = undefined;
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "{{\"success\":true,\"show\":{{\"id\":{d},\"library_id\":{d},\"title\":\"",
         .{ show_id, library_id },
-    ));
+    );
     try utils.escapeJsonString(&json, allocator, title);
     try json.appendSlice(allocator, "\",\"overview\":\"");
     try utils.escapeJsonString(&json, allocator, overview);
@@ -328,21 +326,21 @@ pub fn handleGetShow(
             0.0;
         const ep_watched = (utils.classifyWatchState(ep_resume_pos, ep_duration_sec) == .watched);
 
-        try json.appendSlice(allocator, try std.fmt.bufPrint(
-            &num_buf,
+        try json.print(
+            allocator,
             "{{\"id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
             .{ ep.id, ep.season, ep.episode },
-        ));
+        );
         try utils.escapeJsonString(&json, allocator, display_title);
         try json.appendSlice(allocator, "\",\"overview\":\"");
         try utils.escapeJsonString(&json, allocator, display_overview);
         try json.appendSlice(allocator, "\",\"still_path\":\"");
         try utils.escapeJsonString(&json, allocator, still_path);
-        try json.appendSlice(allocator, try std.fmt.bufPrint(
-            &num_buf,
+        try json.print(
+            allocator,
             "\",\"file_size\":{d},\"runtime\":{d},\"duration_sec\":{d:.2},\"resume_position\":{d:.1},\"progress_percent\":{d:.1},\"watched\":{s},\"audio_tracks\":",
             .{ ep_file_size, ep_runtime, ep_duration_sec, ep_resume_pos, ep_progress_pct, if (ep_watched) "true" else "false" },
-        ));
+        );
         try json.appendSlice(allocator, tracks_slice);
         try json.append(allocator, '}');
     }
@@ -457,24 +455,23 @@ pub fn handleGetEpisode(
     defer json.deinit(allocator);
     try json.ensureTotalCapacity(allocator, 640 + display_overview.len + ep_audio_tracks_json.items.len);
 
-    var num_buf: [128]u8 = undefined;
     try json.appendSlice(allocator, "{\"success\":true,\"play_token\":\"");
     try utils.escapeJsonString(&json, allocator, play_token);
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "\",\"play_token_expires_in\":{d},\"episode\":{{\"id\":{d},\"show_id\":{d},\"library_id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
         .{ security.PLAY_TOKEN_TTL_SECS, ep.id, ep.show_id, sh.library_id, ep.season, ep.episode },
-    ));
+    );
     try utils.escapeJsonString(&json, allocator, display_title);
     try json.appendSlice(allocator, "\",\"overview\":\"");
     try utils.escapeJsonString(&json, allocator, display_overview);
     try json.appendSlice(allocator, "\",\"still_path\":\"");
     try utils.escapeJsonString(&json, allocator, still_path);
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "\",\"file_size\":{d},\"runtime\":{d},\"duration_sec\":{d:.2},\"resume_position\":{d:.1},\"audio_tracks\":",
         .{ ep_file_size, ep_runtime, ep_duration_sec, ep_resume_pos },
-    ));
+    );
     try json.appendSlice(allocator, ep_audio_tracks_json.items);
 
     var next_ep_opt = cat.getNextEpisode(allocator, ep.show_id, ep.id) catch null;
@@ -483,11 +480,11 @@ pub fn handleGetEpisode(
         const next_title = nep.title orelse std.fs.path.basename(nep.file_path);
         var next_still_buf: [48]u8 = undefined;
         const next_still_path = utils.resolveArtworkPath(&next_still_buf, nep.still_path, nep.has_thumb, 'e', nep.id) orelse "";
-        try json.appendSlice(allocator, try std.fmt.bufPrint(
-            &num_buf,
+        try json.print(
+            allocator,
             ",\"next_episode\":{{\"id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
             .{ nep.id, nep.season, nep.episode },
-        ));
+        );
         try utils.escapeJsonString(&json, allocator, next_title);
         try json.appendSlice(allocator, "\",\"still_path\":\"");
         try utils.escapeJsonString(&json, allocator, next_still_path);
@@ -707,4 +704,167 @@ pub fn handleGetRecentlyWatched(
             .{ .name = "content-type", .value = "application/json" },
         },
     });
+}
+
+test "handleGetShow, handleGetEpisode, and handleGetMovie serialize large numeric fields without buffer overflow" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const test_dir = "tmp/test_api_v1_media_overflow";
+    try std.Io.Dir.cwd().createDirPath(testing.io, test_dir);
+    defer std.Io.Dir.cwd().deleteTree(testing.io, test_dir) catch {};
+
+    var catalog = db_mod.engine.SratimStorage.init(
+        allocator,
+        testing.io,
+        test_dir ++ "/sratim.json",
+        test_dir ++ "/sratim.wal",
+        test_dir ++ "/persons",
+    );
+    defer catalog.deinit();
+
+    var logs = db_mod.logs_engine.LogsStorage.init(
+        allocator,
+        testing.io,
+        test_dir ++ "/logs.json",
+        test_dir ++ "/logs.wal",
+    );
+    defer logs.deinit();
+
+    var database = db_mod.Database{ .catalog = &catalog, .logs = &logs };
+    var cfg = config_mod.Config{ .port = 8000 };
+    const raw_secret: [32]u8 = @splat(0x42);
+    const secret: [security.PLAYBACK_SECRET_HEX_LEN]u8 = std.fmt.bytesToHex(raw_secret, .lower);
+    const session_info = session_mod.SessionInfo{
+        .username = "alice",
+        .is_admin = false,
+        .csrf_token = @splat('a'),
+    };
+
+    const lib = try catalog.addLibrary("Media", test_dir, .Shows);
+    const lib_id = lib.id;
+
+    const movie_id: i64 = 987654321;
+    _ = try catalog.addOrUpdateMovie(.{
+        .id = movie_id,
+        .library_id = lib_id,
+        .file_path = "big_movie.mkv",
+        .clean_name = "Big Movie",
+        .title = "Big Movie",
+        .is_present = true,
+        .file_size = 42_949_672_960,
+        .duration_sec = 9125.75,
+        .audio_tracks_json = "[]",
+    });
+
+    const show_id: i64 = 123456789;
+    _ = try catalog.addOrUpdateShow(.{
+        .id = show_id,
+        .library_id = lib_id,
+        .path = "shows/big",
+        .title = "Big Show",
+        .is_present = true,
+    });
+
+    const ep1_id: i64 = 999888777;
+    const ep2_id: i64 = 999888778;
+    _ = try catalog.addOrUpdateEpisode(.{
+        .id = ep1_id,
+        .show_id = show_id,
+        .file_path = "s14e05.mkv",
+        .season = 14,
+        .episode = 5,
+        .title = "Overflow Guard",
+        .is_present = true,
+        .file_size = 12_345_678_901,
+        .duration_sec = 3845.75,
+        .audio_tracks_json = "[]",
+    });
+    _ = try catalog.addOrUpdateEpisode(.{
+        .id = ep2_id,
+        .show_id = show_id,
+        .file_path = "s14e06.mkv",
+        .season = 14,
+        .episode = 6,
+        .title = "Next Ep",
+        .is_present = true,
+        .file_size = 10_000_000_000,
+        .duration_sec = 3600.0,
+        .audio_tracks_json = "[]",
+    });
+
+    try logging_mod.saveEpisodePlaybackProgress(&database, "alice", ep1_id, 1872.4, 3845.75);
+    try logging_mod.savePlaybackProgress(&database, "alice", movie_id, 1234.5, 9125.75);
+
+    const extractBody = struct {
+        fn get(resp: []const u8) ![]const u8 {
+            const sep = std.mem.indexOf(u8, resp, "\r\n\r\n") orelse return error.MissingHeaderSeparator;
+            try testing.expect(std.mem.startsWith(u8, resp[0..sep], "HTTP/1.1 200 OK\r\n"));
+            return resp[sep + 4 ..];
+        }
+    }.get;
+
+    // 1. handleGetShow
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /api/v1/show?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{show_id});
+        defer allocator.free(raw);
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try handleGetShow(&req, allocator, &database, &cfg, testing.io, session_info);
+
+        const body = try extractBody(out.written());
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
+        defer parsed.deinit();
+        const eps = parsed.value.object.get("show").?.object.get("episodes").?.array.items;
+        try testing.expectEqual(@as(usize, 2), eps.len);
+        const ep0 = eps[0].object;
+        try testing.expectEqual(@as(i64, 12_345_678_901), ep0.get("file_size").?.integer);
+        try testing.expectApproxEqAbs(@as(f64, 3845.75), ep0.get("duration_sec").?.float, 0.01);
+        try testing.expectApproxEqAbs(@as(f64, 1872.4), ep0.get("resume_position").?.float, 0.1);
+        try testing.expect(ep0.get("progress_percent").?.float > 48.0);
+        try testing.expectEqual(false, ep0.get("watched").?.bool);
+    }
+
+    // 2. handleGetEpisode
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /api/v1/episode?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{ep1_id});
+        defer allocator.free(raw);
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try handleGetEpisode(&req, allocator, &database, &cfg, &secret, testing.io, session_info);
+
+        const body = try extractBody(out.written());
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
+        defer parsed.deinit();
+        try testing.expect(parsed.value.object.get("play_token").?.string.len > 0);
+        const ep_obj = parsed.value.object.get("episode").?.object;
+        try testing.expectEqual(ep1_id, ep_obj.get("id").?.integer);
+        try testing.expectEqual(ep2_id, ep_obj.get("next_episode").?.object.get("id").?.integer);
+    }
+
+    // 3. handleGetMovie
+    {
+        const raw = try std.fmt.allocPrint(allocator, "GET /api/v1/movie?id={d} HTTP/1.1\r\nHost: localhost\r\n\r\n", .{movie_id});
+        defer allocator.free(raw);
+        var in_reader = std.Io.Reader.fixed(raw);
+        var out = std.Io.Writer.Allocating.init(allocator);
+        defer out.deinit();
+        var srv = std.http.Server.init(&in_reader, &out.writer);
+        var req = try srv.receiveHead();
+        try handleGetMovie(&req, allocator, &database, &cfg, &secret, testing.io, session_info);
+
+        const body = try extractBody(out.written());
+        const parsed = try std.json.parseFromSlice(std.json.Value, allocator, body, .{});
+        defer parsed.deinit();
+        try testing.expect(parsed.value.object.get("play_token").?.string.len > 0);
+        const mov_obj = parsed.value.object.get("movie").?.object;
+        try testing.expectEqual(movie_id, mov_obj.get("id").?.integer);
+        try testing.expectEqual(@as(i64, 42_949_672_960), mov_obj.get("file_size").?.integer);
+    }
 }

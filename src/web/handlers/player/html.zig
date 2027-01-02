@@ -359,12 +359,11 @@ pub fn formatNextEpisodeJson(
     var json = std.ArrayList(u8).empty;
     errdefer json.deinit(allocator);
 
-    var num_buf: [128]u8 = undefined;
-    try json.appendSlice(allocator, try std.fmt.bufPrint(
-        &num_buf,
+    try json.print(
+        allocator,
         "{{\"id\":{d},\"season\":{d},\"episode\":{d},\"title\":\"",
         .{ next_ep.id, next_ep.season, next_ep.episode },
-    ));
+    );
     try utils.escapeJsonString(&json, allocator, raw_title);
     try json.appendSlice(allocator, "\",\"still_url\":\"");
     try utils.escapeJsonString(&json, allocator, still_url_buf.items);

@@ -239,9 +239,7 @@ pub fn renderShowPage(
         const eff_dur: f64 = if (prog_opt) |p| (if (p.duration > 0.0) p.duration else ep.duration_sec) else ep.duration_sec;
         const watch_state = utils.classifyWatchState(saved_pos, eff_dur);
 
-        var ep_row_prefix_buf: [96]u8 = undefined;
-        const ep_row_prefix = try std.fmt.bufPrint(&ep_row_prefix_buf, "    <div class=\"episode-row\" id=\"episode-{d}\" data-episode-id=\"{d}\" data-name=\"", .{ ep_id, ep_id });
-        try seasons_buf.appendSlice(allocator, ep_row_prefix);
+        try seasons_buf.print(allocator, "    <div class=\"episode-row\" id=\"episode-{d}\" data-episode-id=\"{d}\" data-name=\"", .{ ep_id, ep_id });
         try utils.escapeHtml(&seasons_buf, allocator, display_title);
         try seasons_buf.appendSlice(allocator, "\">\n");
 

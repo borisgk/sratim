@@ -377,6 +377,7 @@ test {
     _ = @import("web/handlers/show_test.zig");
     _ = @import("web/handlers/auth.zig");
     _ = @import("web/handlers/api_v1/auth.zig");
+    _ = @import("web/handlers/api_v1/media.zig");
     _ = @import("web/handlers/player/common.zig");
     _ = @import("web/handlers/player/html.zig");
     _ = @import("web/handlers/player/raw.zig");
